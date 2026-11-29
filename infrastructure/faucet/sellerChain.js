@@ -30,6 +30,8 @@ const createSellerChain = ({ provider, factoryAddress, chainId }) => {
     addressOf: (key) => new Wallet(key).address,
     getBalance: (address) => provider.getBalance(address),
     getNonce: (address, tag = "pending") => provider.getTransactionCount(address, tag),
+    // The latest block's timestamp: the clock the contract's onlyAfterEnd uses.
+    getBlockTimestamp: async () => (await provider.getBlock("latest")).timestamp,
     getGasPrice: async () => (await provider.getFeeData()).gasPrice,
     getReceipt: (hash) => provider.getTransactionReceipt(hash),
     getTransaction: (hash) => provider.getTransaction(hash),

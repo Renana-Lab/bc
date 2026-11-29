@@ -109,7 +109,9 @@ const loadConfig = (env = process.env) => {
     inboxRateLimit: Number(env.INBOX_RATE_LIMIT_PER_WINDOW || 3000),
     inboxGlobalRateLimit: Number(env.INBOX_GLOBAL_RATE_LIMIT_PER_WINDOW || 30000),
     // Seller bots (public addresses only; the keys live in a secret the faucet role cannot read). Empty = not deployed (routes answer 404).
-    sellerBotAddresses: String(env.SELLER_BOT_ADDRESSES || "").split(",").map((entry) => entry.trim()).filter((entry) => isAddress(entry)).map((entry) => getAddress(entry)),
+    // Positional: entry i is bot-(i+1). An invalid entry stays as null (that bot has no known address) instead of being
+    // dropped, which would shift every later bot onto the wrong address (and the fund route would pay the wrong wallet).
+    sellerBotAddresses: String(env.SELLER_BOT_ADDRESSES || "").trim() ? String(env.SELLER_BOT_ADDRESSES).split(",").map((entry) => (isAddress(entry.trim()) ? getAddress(entry.trim()) : null)) : [],
     sellerFundingMaxWei: /^[0-9]{1,30}$/.test(String(env.SELLER_FUNDING_MAX_WEI || "")) ? BigInt(env.SELLER_FUNDING_MAX_WEI) : 0n,
     sellerFundingDailyMaxWei: /^[0-9]{1,30}$/.test(String(env.SELLER_FUNDING_DAILY_MAX_WEI || "")) ? BigInt(env.SELLER_FUNDING_DAILY_MAX_WEI) : null,
   };
@@ -691,8 +693,11 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
   // ---- seller bots (admin only): see sellerJob.js and sellerConfig.js. 404 until the seller stack part is deployed. ----
   const MAX_SELLER_BODY_BYTES = 300_000; // up to 10 bots x 20 items x (2000 B payload + 1200 B description)
   const sellerBotIds = () => (config.sellerBotAddresses || []).map((_, index) => `bot-${index + 1}`);
-  const sellerDeployed = () => Boolean(sellerStore) && (config.sellerBotAddresses || []).length > 0;
-  const sellerAddresses = (progress) => ({ ...Object.fromEntries((config.sellerBotAddresses || []).map((address, index) => [`bot-${index + 1}`, address])), ...(progress?.addresses || {}) });
+  const sellerDeployed = () => Boolean(sellerStore) && (config.sellerBotAddresses || []).some(Boolean);
+  const sellerAddresses = (progress) => ({
+    ...Object.fromEntries((config.sellerBotAddresses || []).map((address, index) => [`bot-${index + 1}`, address]).filter(([, address]) => address)),
+    ...(progress?.addresses || {}),
+  });
   const emptyBot = (id) => ({ id, running: false, maxConcurrentOpen: 1, spacingSeconds: 60, minNativeBalance: 0.1, items: [] });
   // Reads and authenticates a seller-bots request. Returns { denied } or { auth, body }.
   const sellerGate = async (request, { withBody }) => {

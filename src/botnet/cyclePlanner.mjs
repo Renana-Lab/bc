@@ -15,6 +15,7 @@ const normalizeAddress = (value) => String(value || "").trim().toLowerCase();
 // Participants never see this list or any "bot" label.
 export const isSellerBotAuction = (auction, strategy = {}) => {
   if (strategy.allowBuyerBotsOnSellerAuctions === true) return false;
+  if (strategy.sellerBotListKnown === false) return true; // fail closed: any seller could be a bot until the list is loaded
   const list = strategy.sellerBotAddresses;
   if (!list || !list.length) return false;
   const manager = normalizeAddress(auction?.manager);
@@ -48,6 +49,7 @@ export const getBidDecision = (auction, budget, strategy) => {
   if (!auction) return { bid: false, reason: "No auction candidate" };
   if (!auction.isActive) return { bid: false, reason: "Auction closed" };
   if (auction.isManager) return { bid: false, reason: "Bot is the seller" };
+  if (strategy.sellerBotListKnown === false && strategy.allowBuyerBotsOnSellerAuctions !== true) return { bid: false, reason: "Seller bot list unknown" };
   if (isSellerBotAuction(auction, strategy)) return { bid: false, reason: "Seller is a bot" };
   if (Number(auction.secondsLeft || 0) < Number(strategy.minTimeRemainingSec || 0)) {
     return { bid: false, reason: "Too little time remaining" };

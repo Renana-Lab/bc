@@ -232,3 +232,31 @@ test("fund route: caps per call and per day, only known bots, only the faucet wa
   t.chain.sendRaw = async (raw) => { sent.push(raw); };
   assert.equal((await fund("bot-2", (10n ** 18n - 1n).toString())).statusCode, 200, "the failed broadcast gave its amount back to the day budget");
 });
+
+test("reset progress after the quantity was lowered starts after every number ever used", async () => {
+  const { validateConfig } = require("../../infrastructure/faucet/sellerConfig.js");
+  const item = (over) => ({ description: "d", payload: "p", minimumBid: 1, durationMinutes: 1, ...over });
+  const bot = (items) => ({ bots: [{ id: "bot-1", running: true, items }] });
+  let config = validateConfig({ enabled: true, ...bot([item({ quantity: 5 })]) }, null);
+  config = validateConfig({ enabled: true, ...bot([item({ slot: 1, quantity: 2 })]) }, config); // seq 1..5 may exist
+  assert.equal(config.bots[0].items[0].seqSpan, 5);
+  config = validateConfig({ enabled: true, ...bot([item({ slot: 1, quantity: 2, resetProgress: true })]) }, config);
+  assert.equal(config.bots[0].items[0].seqBase, 5, "past seq 5, not 0 + 2");
+  assert.equal(config.bots[0].items[0].seqSpan, 2);
+  config = validateConfig({ enabled: true, ...bot([item({ slot: 1, quantity: 3, resetProgress: true })]) }, config);
+  assert.equal(config.bots[0].items[0].seqBase, 7);
+});
+
+test("an invalid entry in SELLER_BOT_ADDRESSES does not shift bot-N onto another bot's address", async () => {
+  const config = loadConfig({ CHAIN_ID: "23293", FAUCET_AMOUNT_WEI: "1", SELLER_BOT_ADDRESSES: `${ADDRESS["bot-1"]},not-an-address,${ADDRESS["bot-3"]}` });
+  assert.deepEqual(config.sellerBotAddresses, [ADDRESS["bot-1"], null, ADDRESS["bot-3"]]);
+  const t = await setup({ config: { sellerBotAddresses: config.sellerBotAddresses, sellerFundingMaxWei: 10n ** 18n } });
+  const sent = [];
+  t.chain.sendRaw = async (raw) => { sent.push(raw); };
+  const view = body(await t.send("/admin/seller-bots", "GET"));
+  assert.equal(view.config.bots.find((b) => b.id === "bot-3").address, ADDRESS["bot-3"]);
+  assert.equal(view.config.bots.find((b) => b.id === "bot-2").address, null);
+  assert.equal((await t.send("/admin/seller-bots/fund", "POST", { body: { botId: "bot-2", amountWei: "1" } })).statusCode, 400, "no address, no payment");
+  assert.equal((await t.send("/admin/seller-bots/fund", "POST", { body: { botId: "bot-3", amountWei: "1" } })).statusCode, 200);
+  assert.equal(Transaction.from(sent[0]).to, ADDRESS["bot-3"]);
+});

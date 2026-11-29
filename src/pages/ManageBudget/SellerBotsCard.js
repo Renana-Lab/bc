@@ -72,6 +72,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
   const [state, setState] = useState(null); // last server answer { version, config, presence, lastRunAt, ... }
   const [draft, setDraft] = useState(null);
   const [dirty, setDirty] = useState(false);
+  const [conflict, setConflict] = useState(null); // { version } after a 409: the admin decides whether to discard or overwrite
   const [baseVersion, setBaseVersion] = useState(0); // the version the draft was made from: a save is refused when the server moved on
   const [message, setMessage] = useState("");
   const [notDeployed, setNotDeployed] = useState(false);
@@ -81,7 +82,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
 
   const adopt = useCallback((body, { keepDraft = false } = {}) => {
     setState(body);
-    if (!keepDraft) { setDraft(toDraft(body.config)); setDirty(false); setBaseVersion(body.version); }
+    if (!keepDraft) { setDraft(toDraft(body.config)); setDirty(false); setBaseVersion(body.version); setConflict(null); }
     // The buyer-bot runtime reads this cache to skip seller-bot auctions (never shown to participants).
     writeSellerBotCache({ addresses: body.botAddresses, allowBuyerBotsOnSellerAuctions: body.config.allowBuyerBotsOnSellerAuctions });
   }, []);
@@ -100,12 +101,34 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
     if (dirtyRef.current) setMessage("Showing live progress. Your unsaved edits are kept.");
   });
   const save = () => run(password, setPassword, async (auth) => {
-    const body = await deps.saveSellerBots({ faucetUrl, ...auth, config: toPayload(draft), version: baseVersion, fetchImpl });
+    let body;
+    try {
+      body = await deps.saveSellerBots({ faucetUrl, ...auth, config: toPayload(draft), version: baseVersion, fetchImpl });
+    } catch (error) {
+      if (error?.code !== "version_conflict") throw error;
+      // Someone else (another admin, or the job pausing a bot after errors) saved first. Never loop on 409: show the live
+      // state next to the edits and let the admin discard them or deliberately overwrite.
+      const fresh = await deps.fetchSellerBots({ faucetUrl, ...auth, fetchImpl });
+      adopt(fresh, { keepDraft: true });
+      setConflict({ version: fresh.version });
+      throw error;
+    }
     setMessage("Saved.");
     const fresh = await deps.fetchSellerBots({ faucetUrl, ...auth, fetchImpl });
     adopt(fresh);
     return body;
   });
+  // Throws the edits away and shows the server state.
+  const discard = () => {
+    if (state) { setDraft(toDraft(state.config)); setDirty(false); setBaseVersion(state.version); setConflict(null); setMessage(""); }
+  };
+  // Re-bases the edits on the latest version, so the next Save replaces what is stored (including a job pause).
+  const overwrite = () => {
+    if (!conflict) return;
+    setBaseVersion(conflict.version);
+    setConflict(null);
+    setMessage("Your edits will replace the stored configuration when you save.");
+  };
   const stopAll = () => {
     if (!window.confirm("Stop all seller bots now? No new auctions are created until you switch them on again.")) return;
     run(password, setPassword, async (auth) => {
@@ -231,7 +254,17 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
             <Box sx={{ display: "flex", gap: 1, mt: 2, alignItems: "center" }}>
               <Button variant="contained" sx={adminPrimaryButtonSx} onClick={save} disabled={!canAct || !dirty}>Save</Button>
               {dirty ? <Typography variant="caption" color="text.secondary">Unsaved changes</Typography> : null}
+              {dirty ? <Button size="small" onClick={discard} disabled={busy}>Discard changes</Button> : null}
             </Box>
+            {conflict ? (
+              <Box sx={{ mt: 1, p: 1, border: "1px solid #e0b252", borderRadius: 1 }} data-testid="seller-conflict">
+                <Typography variant="body2">The configuration was changed elsewhere (another admin, or a bot was paused after errors). The status above is live.</Typography>
+                <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+                  <Button size="small" variant="outlined" onClick={discard} disabled={busy}>Discard my edits</Button>
+                  <Button size="small" variant="outlined" color="warning" onClick={overwrite} disabled={busy}>Keep my edits (overwrite on Save)</Button>
+                </Box>
+              </Box>
+            ) : null}
           </Box>
         ) : null}
       </AdminCard>

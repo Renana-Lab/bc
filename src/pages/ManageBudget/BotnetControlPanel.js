@@ -65,6 +65,7 @@ import {
 } from "../../botnet/cyclePlanner.mjs";
 import { BOT_SCHEDULER_TICK_EVENT } from "../../botnet/runtimeEvents";
 import { readSellerBotStrategy } from "../../botnet/sellerBotList";
+import { useSellerBotListSync } from "../../botnet/useSellerBotListSync";
 import { getTargetNetwork } from "../../real_ethereum/sapphireNetworks";
 
 // Block explorer link for the configured Sapphire network; undefined when it has none.
@@ -1101,6 +1102,7 @@ const BotnetControlPanel = ({
   externalScheduler = false,
 }) => {
   const activeFactoryAddress = getActiveFactoryAddress();
+  useSellerBotListSync(); // buyer bots skip seller-bot auctions; the list must not depend on the Seller bots card
   const keyFileInputRef = useRef(null);
   const rpcIndexRef = useRef(0);
   const registryCooldownUntilRef = useRef(0);

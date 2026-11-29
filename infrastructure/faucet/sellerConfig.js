@@ -82,11 +82,13 @@ const validateConfig = (input, stored, { knownBotIds = null } = {}) => {
       if (!isInt(item.quantity, 1, LIMITS.quantity)) throw fail("quantity");
       let slot = old?.slot;
       let seqBase = old?.seqBase || 0;
+      // seqSpan: the highest quantity this item had since its last reset. Records only ever use seqBase + 1 .. seqBase + quantity
+      // (quantity at the time), so after a lowered quantity the used numbers can reach past seqBase + quantity, never past seqSpan.
+      let seqSpan = Math.max(old ? (old.seqSpan ?? old.quantity) : 0, item.quantity);
       if (!old) { slot = out.nextSlot; out.nextSlot += 1; }
-      // Reset progress: every sequence number up to seqBase + quantity may be in use, so start after them.
-      else if (item.resetProgress === true) seqBase = old.seqBase + old.quantity;
+      else if (item.resetProgress === true) { seqBase = old.seqBase + Math.max(old.seqSpan ?? old.quantity, old.quantity); seqSpan = item.quantity; }
       usedSlots.add(slot);
-      next.items.push({ slot, description, payload: payloadText, minimumBid: item.minimumBid, durationMinutes: item.durationMinutes, quantity: item.quantity, seqBase });
+      next.items.push({ slot, description, payload: payloadText, minimumBid: item.minimumBid, durationMinutes: item.durationMinutes, quantity: item.quantity, seqBase, seqSpan });
     }
     out.bots.push(next);
   }

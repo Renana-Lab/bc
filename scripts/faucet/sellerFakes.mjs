@@ -13,7 +13,7 @@ export const ADDRESS = Object.fromEntries(Object.entries(KEYS).map(([id, key]) =
 export const createFakeChain = () => {
   const state = {
     mined: new Map(), mempool: new Map(), balances: new Map(), nonces: new Map(), auctions: new Map(), signed: new Map(),
-    plaintext: false, autoMine: true, sendFailure: null, created: [], finalizeTxs: 0, counter: 0, rpcFailure: false, chainNow: () => NOW,
+    plaintext: false, autoMine: true, chainLagSeconds: 0, sendFailure: null, created: [], finalizeTxs: 0, counter: 0, rpcFailure: false, chainNow: () => NOW,
   };
   const nonceOf = (address) => state.nonces.get(address.toLowerCase()) || 0;
   const mine = (raw) => {
@@ -28,7 +28,10 @@ export const createFakeChain = () => {
       state.created.push({ ...tx, auction });
       receipt = { status: 1, logs: [], created: { auction, endTime } };
     } else {
-      state.auctions.get(tx.auction).closed = true;
+      const auction = state.auctions.get(tx.auction);
+      // The contract's onlyAfterEnd: finalizing before block.timestamp passed the end reverts (and burns gas).
+      if (Math.floor(state.chainNow() / 1000) - state.chainLagSeconds < auction.endTime) { state.mined.set(tx.txHash, { status: 0, logs: [] }); state.finalizeReverts = (state.finalizeReverts || 0) + 1; return; }
+      auction.closed = true;
       state.finalizeTxs += 1;
     }
     state.mined.set(tx.txHash, receipt);
@@ -39,6 +42,7 @@ export const createFakeChain = () => {
     getBalance: async (address) => { if (state.rpcFailure) throw new Error("ECONNRESET"); return state.balances.get(address.toLowerCase()) ?? 5n * 10n ** 18n; },
     getNonce: async (address, tag = "pending") => nonceOf(address) + (tag === "pending" ? [...state.mempool.values()].filter((tx) => tx.from.toLowerCase() === address.toLowerCase()).length : 0),
     getGasPrice: async () => 10n ** 11n,
+    getBlockTimestamp: async () => Math.floor(state.chainNow() / 1000) - state.chainLagSeconds,
     getReceipt: async (hash) => state.mined.get(hash) || null,
     getTransaction: async (hash) => state.mempool.get(hash) || (state.mined.has(hash) ? { hash } : null),
     sendRaw: async (raw) => {

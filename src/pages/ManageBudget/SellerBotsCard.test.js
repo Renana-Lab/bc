@@ -160,15 +160,48 @@ describe("editing", () => {
     expect((await screen.findByTestId("seller-message")).textContent).toBe("Seller bots are stopped.");
   });
 
-  test("a version conflict is shown and the edit is kept", async () => {
+  test("409: the edit is kept, the live state is shown, and the admin can overwrite (no save loop)", async () => {
     const deps = makeDeps();
-    deps.saveSellerBots.mockRejectedValue(Object.assign(new Error("The configuration changed elsewhere. Reload and apply your edit again."), { code: "version_conflict" }));
+    const conflict = Object.assign(new Error("The configuration changed elsewhere. Reload and apply your edit again."), { code: "version_conflict" });
+    deps.saveSellerBots.mockRejectedValueOnce(conflict);
+    render_(deps);
+    await loadWithPassword();
+    deps.fetchSellerBots.mockResolvedValue(serverState({ version: 4 })); // e.g. the job paused a bot meanwhile
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByTestId("seller-message")).textContent).toMatch(/changed elsewhere/);
+    expect(screen.getByTestId("seller-conflict")).toBeTruthy();
+    expect(screen.getByLabelText("Quantity").value).toBe("9");
+    await waitFor(() => expect(screen.getByRole("button", { name: /Keep my edits/ }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Keep my edits/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalledTimes(2));
+    expect(deps.saveSellerBots.mock.calls[1][0].version).toBe(4);
+    expect(deps.saveSellerBots.mock.calls[1][0].config.bots[0].items[0].quantity).toBe(9);
+  });
+
+  test("409: 'Discard my edits' shows the stored configuration again", async () => {
+    const deps = makeDeps();
+    deps.saveSellerBots.mockRejectedValueOnce(Object.assign(new Error("changed elsewhere"), { code: "version_conflict" }));
     render_(deps);
     await loadWithPassword();
     fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect((await screen.findByTestId("seller-message")).textContent).toMatch(/changed elsewhere/);
-    expect(screen.getByLabelText("Quantity").value).toBe("9");
+    await screen.findByTestId("seller-conflict");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Discard my edits" }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Discard my edits" }));
+    expect(screen.getByLabelText("Quantity").value).toBe("4");
+    expect(screen.queryByTestId("seller-conflict")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" }).disabled).toBe(true);
+  });
+
+  test("'Discard changes' is offered whenever there are unsaved edits", async () => {
+    render_(makeDeps());
+    await loadWithPassword();
+    expect(screen.queryByRole("button", { name: "Discard changes" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(screen.getByLabelText("Quantity").value).toBe("4");
   });
 
   test("the buyer-bot permission is a checkbox that is saved and cached", async () => {

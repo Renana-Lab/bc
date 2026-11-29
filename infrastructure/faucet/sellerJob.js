@@ -50,23 +50,43 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     return { status: "error" };
   }
   const config = stored?.config;
-  progress.bots = progress.bots || {};
-  progress.addresses = progress.addresses || {};
+  const normalize = (value) => { const next = value || {}; next.bots = next.bots || {}; next.addresses = next.addresses || {}; return next; };
+  progress = normalize(progress);
   const hintKey = (item) => `${item.slot}.${item.seqBase}`;
   const stateOf = (id) => (progress.bots[id] = progress.bots[id] || { errors: 0, hints: {}, open: [] });
   const hasLeft = (bot) => bot.items.some((item) => (stateOf(bot.id).hints[hintKey(item)] || 0) < item.quantity);
 
-  // a. Idle skip: one config read, no scan, no secret.
-  if (!config || config.enabled !== true) { event("seller_idle_skip", { reason: "disabled" }); return { status: "idle", reason: "disabled" }; }
-  const running = (config.bots || []).filter((bot) => bot.running === true);
-  const needCreate = running.some(hasLeft);
-  const needFinalize = running.some((bot) => stateOf(bot.id).open.length > 0);
-  if (!needCreate && !needFinalize) { event("seller_idle_skip", { reason: "nothing_to_do" }); return { status: "idle", reason: "nothing_to_do" }; }
+  // a. Idle skip: one config and one progress read, no scan, no secret.
+  // Stop-all and a paused bot stop CREATING only: auctions that are already open are still finalized, so the winner's
+  // and the seller's funds are never left locked. Creating needs enabled + running; finalizing needs neither.
+  let creators = [];
+  let needCreate = false;
+  let needFinalize = false;
+  const plan = () => {
+    creators = config?.enabled === true ? (config.bots || []).filter((bot) => bot.running === true) : [];
+    needCreate = creators.some(hasLeft);
+    needFinalize = (config?.bots || []).some((bot) => stateOf(bot.id).open.length > 0);
+  };
+  plan();
+  if (!needCreate && !needFinalize) {
+    const reason = config?.enabled === true ? "nothing_to_do" : "disabled";
+    event("seller_idle_skip", { reason });
+    return { status: "idle", reason };
+  }
 
-  // b. Lease: one run at a time.
+  // b. Lease: one run at a time. The progress item is read AGAIN under the lease: the copy read above may predate
+  // another run's write (with reserved concurrency 0 two runs can overlap), and writing it back would undo that run's work.
   if (!(await store.acquireLease(holder, nowSec(), nowSec() + cfg.leaseSeconds))) { event("seller_lease_held"); return { status: "locked" }; }
   const result = { status: "ran", created: 0, finalized: 0, errors: 0, paused: 0 };
   try {
+    try {
+      progress = normalize(await store.getProgress());
+    } catch {
+      event("seller_error", { stage: "read_progress", code: "store" });
+      return { status: "error" };
+    }
+    plan();
+    if (!needCreate && !needFinalize) { event("seller_idle_skip", { reason: "nothing_to_do" }); return { status: "idle", reason: "nothing_to_do" }; }
     // c. Presence (only when something could be created).
     let active = false;
     if (needCreate) {
@@ -83,10 +103,12 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     for (const [id, key] of Object.entries(keys)) addresses[id] = chain.addressOf(key);
     if (JSON.stringify(progress.addresses) !== JSON.stringify(addresses)) progress.addresses = addresses;
 
-    // e. Bots, one after the other.
-    for (const bot of running) {
+    // e. Bots, one after the other: creators, plus stopped/paused bots that still have open auctions (finalize only).
+    for (const bot of config.bots || []) {
+      const creates = creators.includes(bot);
+      if (!creates && !stateOf(bot.id).open.length) continue;
       if (remainingMs() < 5000) { event("seller_time_budget"); break; }
-      await processBot(bot, keys[bot.id], addresses[bot.id], active, result);
+      await processBot(bot, keys[bot.id], addresses[bot.id], active && creates, creates, result);
     }
     progress.lastRunAt = nowSec();
     await store.putProgress(progress);
@@ -125,19 +147,25 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     }
   }
 
+  // Switches the bot off in the config (running=false, lastError). Returns true only when that write succeeded.
   async function pause(bot, code) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const current = await store.getConfig();
-      if (!current?.config) return;
+      const current = await store.getConfig().catch(() => null);
+      if (!current?.config) break;
       const next = structuredClone(current.config);
       const target = next.bots.find((entry) => entry.id === bot.id);
-      if (!target) return;
+      if (!target) break;
+      if (target.running !== true) return false; // the admin switched it off meanwhile
       target.running = false;
       target.lastError = code;
-      if (await store.putConfig(next, current.version)) break;
+      if (await store.putConfig(next, current.version).catch(() => false)) {
+        result.paused += 1;
+        event("seller_paused", { bot: bot.id, reason: code });
+        return true;
+      }
     }
-    result.paused += 1;
-    event("seller_paused", { bot: bot.id, reason: code });
+    event("seller_pause_failed", { bot: bot.id, reason: code });
+    return false;
   }
 
   // Decides what a record left in "sending" by an earlier run turned into. Returns "created" | "released" | "reverted" | "pending".
@@ -168,11 +196,15 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     }
   }
 
+  // "Ended" is decided by the chain's clock (the contract checks block.timestamp), never by the Lambda's: a lagging chain
+  // would otherwise revert the call, burn gas and count as an error.
   async function finalizeEnded(bot, st, key, address, result) {
     let done = 0;
+    if (!st.open.length) return;
+    const chainNow = Number(await chain.getBlockTimestamp());
     for (const entry of [...st.open]) {
       if (done >= cfg.maxFinalizePerRun || remainingMs() < 15_000) break;
-      if (nowSec() < Number(entry.endTime) + cfg.finalizeMarginSeconds) continue;
+      if (!(chainNow >= Number(entry.endTime) + cfg.finalizeMarginSeconds)) continue;
       const markDone = async () => {
         await store.updateRecord(bot.id, entry.item, entry.seq, { finalized: true });
         st.open = st.open.filter((open) => open.address !== entry.address);
@@ -196,7 +228,6 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   // Finds (and takes) the next free sequence number of an item. Returns { seq, n } | { blocked } | { exhausted }.
   async function takeSlot(bot, st, item, address) {
     const hk = hintKey(item);
-    let contiguous = true;
     let n = (st.hints[hk] || 0) + 1;
     while (n <= item.quantity) {
       const seq = item.seqBase + n;
@@ -217,7 +248,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
         continue;
       }
       await trackOpen(st, record); // consumed (created): remember it for finalization if an earlier run lost track
-      if (contiguous) st.hints[hk] = n; else contiguous = false;
+      st.hints[hk] = n; // every slot up to n is consumed (the loop returns at the first one that is not)
       n += 1;
     }
     return { exhausted: true };
@@ -269,9 +300,18 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     return "no_items_left";
   }
 
-  async function processBot(bot, key, address, active, result) {
+  // A paused bot's counter starts again at 0, so a bot the admin switches back on gets three fresh attempts.
+  async function countError(bot, st, code, stage, creates) {
+    st.errors += 1;
+    st.lastError = code;
+    result.errors += 1;
+    event("seller_error", { bot: bot.id, stage, code, consecutive: st.errors });
+    if (creates && st.errors >= cfg.maxErrors && (await pause(bot, code))) st.errors = 0;
+  }
+
+  async function processBot(bot, key, address, active, creates, result) {
     const st = stateOf(bot.id);
-    if (!key) { st.errors += 1; st.lastError = "no_key"; event("seller_error", { bot: bot.id, stage: "key", code: "no_key" }); result.errors += 1; if (st.errors >= cfg.maxErrors) await pause(bot, "no_key"); return; }
+    if (!key) { await countError(bot, st, "no_key", "key", creates); await store.putProgress(progress); return; }
     let stage = "start";
     try {
       stage = "balance";
@@ -296,12 +336,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       st.errors = 0;
       st.lastError = null;
     } catch (error) {
-      const code = classifyError(error);
-      st.errors += 1;
-      st.lastError = code;
-      result.errors += 1;
-      event("seller_error", { bot: bot.id, stage, code, consecutive: st.errors });
-      if (st.errors >= cfg.maxErrors) await pause(bot, code);
+      await countError(bot, st, classifyError(error), stage, creates);
     }
     await store.putProgress(progress);
   }

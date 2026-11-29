@@ -284,3 +284,76 @@ test("error codes are short classes, never the message", () => {
   assert.equal(classifyError(new Error("execution reverted: secret text")), "revert");
   assert.equal(classifyError(new Error("something else with secret")), "unknown");
 });
+
+// ---- review follow-ups ----
+test("finalize waits for the CHAIN clock: a lagging chain gets no reverting transaction", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 1, durationMinutes: 1 })] })] }) });
+  await env.run();
+  env.chain.state.chainLagSeconds = 120;
+  env.advance(90); env.seen(0);
+  const lagging = await env.run();
+  assert.equal(lagging.finalized, 0);
+  assert.equal(env.chain.state.finalizeReverts || 0, 0, "no transaction was sent while the chain is behind");
+  assert.equal(env.store.state.progress.bots["bot-1"].errors, 0);
+  env.chain.state.chainLagSeconds = 0;
+  const caughtUp = await env.run();
+  assert.equal(caughtUp.finalized, 1);
+});
+
+test("stop-all and a paused bot stop creating but still finalize open auctions", async () => {
+  for (const stop of [(config) => { config.enabled = false; }, (config) => { config.bots[0].running = false; }]) {
+    const env = createEnv({ config: makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 5, durationMinutes: 1 })] })] }) });
+    await env.run();
+    const config = structuredClone(env.store.state.config);
+    stop(config);
+    env.setConfig(config);
+    env.advance(120);
+    const result = await env.run();
+    assert.equal(result.finalized, 1);
+    assert.equal(result.created, 0, "nothing new while stopped");
+    assert.equal(env.chain.state.created.length, 1);
+    const idle = await env.run();
+    assert.equal(idle.status, "idle");
+    assert.equal(idle.reason, config.enabled === false ? "disabled" : "nothing_to_do");
+  }
+});
+
+test("a bot switched back on after a pause gets three fresh attempts", async () => {
+  const env = createEnv();
+  env.chain.state.rpcFailure = true;
+  for (let i = 0; i < 3; i += 1) await env.run();
+  assert.equal(env.store.state.config.bots[0].running, false);
+  assert.equal(env.store.state.progress.bots["bot-1"].errors, 0, "reset when the pause was stored");
+  const resumed = structuredClone(env.store.state.config);
+  resumed.bots[0].running = true;
+  delete resumed.bots[0].lastError;
+  env.setConfig(resumed);
+  await env.run();
+  assert.equal(env.store.state.config.bots[0].running, true, "one error does not pause it again");
+  await env.run(); await env.run();
+  assert.equal(env.store.state.config.bots[0].running, false);
+});
+
+test("pause() reports a pause only when the config write succeeded", async () => {
+  const env = createEnv();
+  env.chain.state.rpcFailure = true;
+  env.store.putConfig = async () => false;
+  for (let i = 0; i < 3; i += 1) await env.run();
+  assert.equal(env.events().some((e) => e.event === "seller_paused"), false);
+  assert.ok(env.events().some((e) => e.event === "seller_pause_failed"));
+  assert.equal(env.store.state.config.bots[0].running, true);
+});
+
+test("the progress item is read again under the lease (no stale overwrite of another run)", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [makeBot({ maxConcurrentOpen: 5, items: [makeItem({ quantity: 5 })] })] }) });
+  const acquire = env.store.acquireLease;
+  env.store.acquireLease = async (...args) => {
+    // Another run finished between our first read and our lease: it created an auction a moment ago.
+    env.store.state.progress = { bots: { "bot-1": { errors: 0, hints: {}, open: [], lastCreateAt: Math.floor(env.clock.ms / 1000) - 5 } }, addresses: {} };
+    return acquire(...args);
+  };
+  await env.run();
+  assert.equal(env.chain.state.created.length, 0, "the other run's lastCreateAt (spacing) was respected");
+  assert.ok(env.events().some((e) => e.reason === "spacing"));
+  assert.equal(env.store.state.progress.bots["bot-1"].lastCreateAt, Math.floor(env.clock.ms / 1000) - 5);
+});
