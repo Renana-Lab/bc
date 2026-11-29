@@ -357,3 +357,31 @@ test("the progress item is read again under the lease (no stale overwrite of ano
   assert.ok(env.events().some((e) => e.reason === "spacing"));
   assert.equal(env.store.state.progress.bots["bot-1"].lastCreateAt, Math.floor(env.clock.ms / 1000) - 5);
 });
+
+test("a finalize-only bot that keeps failing backs off (doubling, capped) instead of retrying every run", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 5, durationMinutes: 1 })] })] }) });
+  await env.run();
+  const stopped = structuredClone(env.store.state.config);
+  stopped.bots[0].running = false;
+  env.setConfig(stopped);
+  env.chain.state.finalizeRevert = true;
+  env.advance(120);
+  for (let i = 0; i < 3; i += 1) { await env.run(); env.advance(1); }
+  assert.equal(env.chain.state.finalizeReverts, 3);
+  const backoff = env.events().filter((e) => e.event === "seller_finalize_backoff");
+  assert.equal(backoff.length, 1);
+  assert.equal(backoff[0].waitSeconds, 60);
+  const held = await env.run();
+  assert.equal(held.status, "idle", "held: no lease, no transaction");
+  assert.equal(env.chain.state.finalizeReverts, 3);
+  env.advance(60);
+  await env.run();
+  assert.equal(env.chain.state.finalizeReverts, 4);
+  assert.equal(env.events().filter((e) => e.event === "seller_finalize_backoff").at(-1).waitSeconds, 120, "the wait doubles");
+  env.chain.state.finalizeRevert = false;
+  env.advance(120);
+  const recovered = await env.run();
+  assert.equal(recovered.finalized, 1);
+  assert.equal(env.store.state.progress.bots["bot-1"].errors, 0);
+  assert.equal(env.store.state.progress.bots["bot-1"].finalizeRetryAt, undefined);
+});

@@ -64,6 +64,27 @@ const toPayload = (draft) => ({
   })),
 });
 
+// Overwrite after a 409 keeps the admin's edits, but never undoes a STOP made elsewhere since the edit began: Stop all
+// (enabled true -> false) or a bot switched off (running true -> false, by another admin or the job pausing it after
+// errors) stays off in the draft. The admin can switch it on again deliberately. Returns { draft, kept: [labels] }.
+export const keepStopsMadeElsewhere = (draft, base, live) => {
+  const next = toDraft(draft);
+  const kept = [];
+  if (base?.enabled === true && live?.enabled !== true && next.enabled === true) { next.enabled = false; kept.push("Stop all"); }
+  const baseBots = new Map((base?.bots || []).map((bot) => [bot.id, bot]));
+  const liveBots = new Map((live?.bots || []).map((bot) => [bot.id, bot]));
+  for (const bot of next.bots || []) {
+    const before = baseBots.get(bot.id);
+    const now = liveBots.get(bot.id);
+    if (before?.running === true && now && now.running !== true && bot.running === true) {
+      bot.running = false;
+      if (now.lastError) bot.lastError = now.lastError;
+      kept.push(now.lastError ? `${bot.id} (paused: ${now.lastError})` : bot.id);
+    }
+  }
+  return { draft: next, kept };
+};
+
 export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_URL, deps: depsOverride, fetchImpl, defaultOpen = true, refreshMs = 30_000 }) => {
   const deps = useMemo(() => ({ fetchSellerBots, saveSellerBots, stopAllSellerBots, ...depsOverride }), [depsOverride]);
   const symbol = getTargetNetwork().nativeCurrency?.symbol || "TEST";
@@ -74,6 +95,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
   const [dirty, setDirty] = useState(false);
   const [conflict, setConflict] = useState(null); // { version } after a 409: the admin decides whether to discard or overwrite
   const [baseVersion, setBaseVersion] = useState(0); // the version the draft was made from: a save is refused when the server moved on
+  const [baseConfig, setBaseConfig] = useState(null); // the config the draft was made from (to tell which stops happened elsewhere)
   const [message, setMessage] = useState("");
   const [notDeployed, setNotDeployed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,7 +104,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
 
   const adopt = useCallback((body, { keepDraft = false } = {}) => {
     setState(body);
-    if (!keepDraft) { setDraft(toDraft(body.config)); setDirty(false); setBaseVersion(body.version); setConflict(null); }
+    if (!keepDraft) { setDraft(toDraft(body.config)); setDirty(false); setBaseVersion(body.version); setBaseConfig(body.config); setConflict(null); }
     // The buyer-bot runtime reads this cache to skip seller-bot auctions (never shown to participants).
     writeSellerBotCache({ addresses: body.botAddresses, allowBuyerBotsOnSellerAuctions: body.config.allowBuyerBotsOnSellerAuctions });
   }, []);
@@ -120,14 +142,20 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
   });
   // Throws the edits away and shows the server state.
   const discard = () => {
-    if (state) { setDraft(toDraft(state.config)); setDirty(false); setBaseVersion(state.version); setConflict(null); setMessage(""); }
+    if (state) { setDraft(toDraft(state.config)); setDirty(false); setBaseVersion(state.version); setBaseConfig(state.config); setConflict(null); setMessage(""); }
   };
-  // Re-bases the edits on the latest version, so the next Save replaces what is stored (including a job pause).
+  // Re-bases the edits on the latest version, so the next Save replaces what is stored, except stops made elsewhere.
   const overwrite = () => {
     if (!conflict) return;
+    const live = state?.config;
+    const { draft: rebased, kept } = keepStopsMadeElsewhere(draft, baseConfig, live);
+    setDraft(rebased);
     setBaseVersion(conflict.version);
+    setBaseConfig(live);
     setConflict(null);
-    setMessage("Your edits will replace the stored configuration when you save.");
+    setMessage(kept.length
+      ? `Your edits will replace the stored configuration when you save. Stopped elsewhere and kept off: ${kept.join(", ")}. Switch them on again only if you mean to.`
+      : "Your edits will replace the stored configuration when you save.");
   };
   const stopAll = () => {
     if (!window.confirm("Stop all seller bots now? No new auctions are created until you switch them on again.")) return;

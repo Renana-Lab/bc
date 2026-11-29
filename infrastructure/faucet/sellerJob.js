@@ -14,7 +14,7 @@
 const { minBalanceWei } = require("./sellerConfig");
 
 const DEFAULTS = {
-  budgetMs: 100_000, leaseSeconds: 150, maxFinalizePerRun: 3, receiptWaitMs: 40_000, pollMs: 1500, maxErrors: 3,
+  budgetMs: 100_000, leaseSeconds: 150, maxFinalizePerRun: 3, receiptWaitMs: 40_000, pollMs: 1500, maxErrors: 3, maxFinalizeBackoffSeconds: 3600,
   createGas: 3_000_000n, finalizeGas: 600_000n, absentSeconds: 300, finalizeMarginSeconds: 5,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -54,6 +54,9 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   progress = normalize(progress);
   const hintKey = (item) => `${item.slot}.${item.seqBase}`;
   const stateOf = (id) => (progress.bots[id] = progress.bots[id] || { errors: 0, hints: {}, open: [] });
+  // A bot that only finalizes (stopped or paused) cannot be paused further: after maxErrors failures in a row it waits
+  // (1 min, doubling, at most maxFinalizeBackoffSeconds) instead of retrying, and burning gas on a revert, every run.
+  const finalizeHeld = (bot) => (stateOf(bot.id).finalizeRetryAt || 0) > nowSec();
   const hasLeft = (bot) => bot.items.some((item) => (stateOf(bot.id).hints[hintKey(item)] || 0) < item.quantity);
 
   // a. Idle skip: one config and one progress read, no scan, no secret.
@@ -65,7 +68,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   const plan = () => {
     creators = config?.enabled === true ? (config.bots || []).filter((bot) => bot.running === true) : [];
     needCreate = creators.some(hasLeft);
-    needFinalize = (config?.bots || []).some((bot) => stateOf(bot.id).open.length > 0);
+    needFinalize = (config?.bots || []).some((bot) => stateOf(bot.id).open.length > 0 && (creators.includes(bot) || !finalizeHeld(bot)));
   };
   plan();
   if (!needCreate && !needFinalize) {
@@ -106,7 +109,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     // e. Bots, one after the other: creators, plus stopped/paused bots that still have open auctions (finalize only).
     for (const bot of config.bots || []) {
       const creates = creators.includes(bot);
-      if (!creates && !stateOf(bot.id).open.length) continue;
+      if (!creates && (!stateOf(bot.id).open.length || finalizeHeld(bot))) continue;
       if (remainingMs() < 5000) { event("seller_time_budget"); break; }
       await processBot(bot, keys[bot.id], addresses[bot.id], active && creates, creates, result);
     }
@@ -307,6 +310,11 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     result.errors += 1;
     event("seller_error", { bot: bot.id, stage, code, consecutive: st.errors });
     if (creates && st.errors >= cfg.maxErrors && (await pause(bot, code))) st.errors = 0;
+    else if (!creates && st.errors >= cfg.maxErrors) {
+      const waitSeconds = Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (st.errors - cfg.maxErrors));
+      st.finalizeRetryAt = nowSec() + waitSeconds;
+      event("seller_finalize_backoff", { bot: bot.id, code, waitSeconds });
+    }
   }
 
   async function processBot(bot, key, address, active, creates, result) {
@@ -335,6 +343,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       }
       st.errors = 0;
       st.lastError = null;
+      delete st.finalizeRetryAt;
     } catch (error) {
       await countError(bot, st, classifyError(error), stage, creates);
     }

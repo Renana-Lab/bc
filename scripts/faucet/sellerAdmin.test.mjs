@@ -260,3 +260,22 @@ test("an invalid entry in SELLER_BOT_ADDRESSES does not shift bot-N onto another
   assert.equal((await t.send("/admin/seller-bots/fund", "POST", { body: { botId: "bot-3", amountWei: "1" } })).statusCode, 200);
   assert.equal(Transaction.from(sent[0]).to, ADDRESS["bot-3"]);
 });
+
+test("monitor: invalid SELLER_BOT_ADDRESSES entries are skipped, not thrown on", () => {
+  const { parseSellerAddresses } = require("../../infrastructure/faucet/monitor.js");
+  assert.deepEqual(parseSellerAddresses(`${ADDRESS["bot-1"]}, 0x123 ,,not-an-address`), { valid: [ADDRESS["bot-1"]], invalid: 2 });
+  assert.deepEqual(parseSellerAddresses(""), { valid: [], invalid: 0 });
+});
+
+test("GET /seller-bots/deployed: public, says only whether seller bots exist, never counts as a failed login", async () => {
+  for (const deployed of [true, false]) {
+    const t = await setup({ deployed });
+    for (let i = 0; i < 60; i += 1) {
+      const response = await t.send("/seller-bots/deployed", "GET", { password: "" });
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(body(response), { deployed });
+    }
+    assert.equal((await t.send("/seller-bots/deployed", "POST", { password: "" })).statusCode, 405);
+    assert.equal((await t.send("/admin/seller-bots", "GET")).statusCode, deployed ? 200 : 404, "60 probes did not hit the admin rate limit");
+  }
+});

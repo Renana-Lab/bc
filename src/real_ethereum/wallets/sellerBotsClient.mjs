@@ -25,6 +25,15 @@ const request = async ({ faucetUrl, path, method, password, proof, payload, fetc
   throw fail("failed", "The seller bot request failed.");
 };
 
+// Public probe, no credentials (so it never counts as a failed admin login): true when seller bots are deployed on the
+// faucet, false when they are not. A 404 is an older faucet without the route, which has no seller bots either.
+export const probeSellerBotsDeployed = async ({ faucetUrl, fetchImpl = defaultFetch }) => {
+  const response = await fetchImpl(`${baseUrl(faucetUrl)}/seller-bots/deployed`, { method: "GET" });
+  if (response.status === 404) return false;
+  if (response.status !== 200) throw fail("failed", "The seller bot probe failed.");
+  return (await readJson(response)).deployed === true;
+};
+
 export const fetchSellerBots = (options) => request({ ...options, path: "/admin/seller-bots", method: "GET" });
 export const saveSellerBots = ({ config, version, ...options }) => request({ ...options, path: "/admin/seller-bots", method: "POST", payload: { ...config, version } });
 export const stopAllSellerBots = (options) => request({ ...options, path: "/admin/seller-bots/stop-all", method: "POST", payload: {} });

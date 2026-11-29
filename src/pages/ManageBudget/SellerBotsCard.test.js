@@ -1,6 +1,6 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { SellerBotsCardBody, isLowBalance, presenceLabel, utf8Length } from "./SellerBotsCard";
+import { SellerBotsCardBody, isLowBalance, keepStopsMadeElsewhere, presenceLabel, utf8Length } from "./SellerBotsCard";
 import { clearSessionPassword } from "./faucetSessionPassword";
 import { SELLER_BOTS_KEY } from "../../botnet/sellerBotList";
 
@@ -178,6 +178,41 @@ describe("editing", () => {
     await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalledTimes(2));
     expect(deps.saveSellerBots.mock.calls[1][0].version).toBe(4);
     expect(deps.saveSellerBots.mock.calls[1][0].config.bots[0].items[0].quantity).toBe(9);
+  });
+
+  test("409 overwrite keeps a pause made by the job meanwhile (the bot stays off, the edit is kept)", async () => {
+    const deps = makeDeps();
+    deps.saveSellerBots.mockRejectedValueOnce(Object.assign(new Error("changed elsewhere"), { code: "version_conflict" }));
+    render_(deps);
+    await loadWithPassword();
+    const paused = serverState({ version: 4 });
+    paused.config.bots[0].running = false;
+    paused.config.bots[0].lastError = "rpc";
+    deps.fetchSellerBots.mockResolvedValue(paused);
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByTestId("seller-conflict");
+    await waitFor(() => expect(screen.getByRole("button", { name: /Keep my edits/ }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Keep my edits/ }));
+    expect(screen.getByTestId("seller-message").textContent).toContain("kept off: bot-1 (paused: rpc)");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalledTimes(2));
+    const saved = deps.saveSellerBots.mock.calls[1][0];
+    expect(saved.version).toBe(4);
+    expect(saved.config.bots[0].running).toBe(false);
+    expect(saved.config.bots[0].items[0].quantity).toBe(9);
+  });
+
+  test("keepStopsMadeElsewhere: Stop all and switched-off bots win, the admin's own switch-on of an off bot is kept", () => {
+    const base = { enabled: true, bots: [{ id: "bot-1", running: true }, { id: "bot-2", running: false }] };
+    const live = { enabled: false, bots: [{ id: "bot-1", running: false }, { id: "bot-2", running: false }] };
+    const draft = { enabled: true, bots: [{ id: "bot-1", running: true }, { id: "bot-2", running: true }] };
+    const { draft: next, kept } = keepStopsMadeElsewhere(draft, base, live);
+    expect(next.enabled).toBe(false);
+    expect(next.bots.map((bot) => bot.running)).toEqual([false, true]);
+    expect(kept).toEqual(["Stop all", "bot-1"]);
+    expect(draft.enabled).toBe(true); // the input is not mutated
+    expect(keepStopsMadeElsewhere(draft, base, base).kept).toEqual([]);
   });
 
   test("409: 'Discard my edits' shows the stored configuration again", async () => {

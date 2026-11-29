@@ -1102,7 +1102,8 @@ const BotnetControlPanel = ({
   externalScheduler = false,
 }) => {
   const activeFactoryAddress = getActiveFactoryAddress();
-  useSellerBotListSync(); // buyer bots skip seller-bot auctions; the list must not depend on the Seller bots card
+  // Buyer bots skip seller-bot auctions; the list must not depend on the Seller bots card. Until it is known they bid on nothing.
+  const sellerBotList = useSellerBotListSync();
   const keyFileInputRef = useRef(null);
   const rpcIndexRef = useRef(0);
   const registryCooldownUntilRef = useRef(0);
@@ -2237,6 +2238,23 @@ const BotnetControlPanel = ({
               Reading local bot state...
             </Typography>
           </Box>
+        )}
+
+        {!sellerBotList.listKnown && (
+          <Alert
+            severity="warning"
+            data-testid="seller-bot-list-unknown"
+            action={
+              <Button color="inherit" size="small" onClick={sellerBotList.retry}>
+                Retry
+              </Button>
+            }
+            sx={{ mt: 1.5 }}
+          >
+            {sellerBotList.status === "needs_credentials"
+              ? "Buyer bots are not bidding: seller bots run on this faucet and their addresses are not loaded in this browser. Sign in with the admin wallet, or enter the faucet admin password in the Seller bots card."
+              : "Buyer bots are not bidding until the seller-bot list loads (the faucet could not be reached). It is retried every 5 minutes."}
+          </Alert>
         )}
 
         {rpcNotice && (

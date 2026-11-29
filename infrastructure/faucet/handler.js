@@ -948,6 +948,9 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
       if (path === "/admin/sweep-settings") return await methodOnly("POST", adminSweepSettings);
       if (path === "/inbox") return await methodOnly("GET", inboxList);
       if (path === "/inbox/ack") return await methodOnly("POST", inboxAck);
+      // Public and unauthenticated (so it never counts as a failed admin login): only WHETHER seller bots are deployed,
+      // never their addresses. Buyer bots use it to tell "no seller bots" (bid normally) from "list not loaded" (wait).
+      if (path === "/seller-bots/deployed") return await methodOnly("GET", async () => json(200, { deployed: sellerDeployed() }));
       if (path.startsWith("/admin/seller-bots")) {
         const route = sellerRoute(path, method);
         if (route) return await route(request);

@@ -30,7 +30,7 @@ export const createFakeChain = () => {
     } else {
       const auction = state.auctions.get(tx.auction);
       // The contract's onlyAfterEnd: finalizing before block.timestamp passed the end reverts (and burns gas).
-      if (Math.floor(state.chainNow() / 1000) - state.chainLagSeconds < auction.endTime) { state.mined.set(tx.txHash, { status: 0, logs: [] }); state.finalizeReverts = (state.finalizeReverts || 0) + 1; return; }
+      if (state.finalizeRevert || Math.floor(state.chainNow() / 1000) - state.chainLagSeconds < auction.endTime) { state.mined.set(tx.txHash, { status: 0, logs: [] }); state.finalizeReverts = (state.finalizeReverts || 0) + 1; return; }
       auction.closed = true;
       state.finalizeTxs += 1;
     }
