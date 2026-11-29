@@ -203,6 +203,28 @@ describe("editing", () => {
     expect(saved.config.bots[0].items[0].quantity).toBe(9);
   });
 
+  test("409 overwrite after a refresh rebases on the newest version, not the one from the 409", async () => {
+    const deps = makeDeps();
+    deps.saveSellerBots.mockRejectedValueOnce(Object.assign(new Error("changed elsewhere"), { code: "version_conflict" }));
+    render_(deps);
+    await loadWithPassword();
+    deps.fetchSellerBots.mockResolvedValue(serverState({ version: 4 }));
+    fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByTestId("seller-conflict");
+    deps.fetchSellerBots.mockResolvedValue(serverState({ version: 5 })); // the 30 s refresh lands before the click
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reload" }).disabled).toBe(false));
+    const before = deps.fetchSellerBots.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(deps.fetchSellerBots.mock.calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Keep my edits/ }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Keep my edits/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalledTimes(2));
+    expect(deps.saveSellerBots.mock.calls[1][0].version).toBe(5);
+    expect(deps.saveSellerBots.mock.calls[1][0].config.bots[0].items[0].quantity).toBe(9);
+  });
+
   test("keepStopsMadeElsewhere: Stop all and switched-off bots win, the admin's own switch-on of an off bot is kept", () => {
     const base = { enabled: true, bots: [{ id: "bot-1", running: true }, { id: "bot-2", running: false }] };
     const live = { enabled: false, bots: [{ id: "bot-1", running: false }, { id: "bot-2", running: false }] };

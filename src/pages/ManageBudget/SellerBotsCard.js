@@ -150,7 +150,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
     const live = state?.config;
     const { draft: rebased, kept } = keepStopsMadeElsewhere(draft, baseConfig, live);
     setDraft(rebased);
-    setBaseVersion(conflict.version);
+    setBaseVersion(state?.version ?? conflict.version); // the live state may be newer than the 409 (30 s polling)
     setBaseConfig(live);
     setConflict(null);
     setMessage(kept.length
