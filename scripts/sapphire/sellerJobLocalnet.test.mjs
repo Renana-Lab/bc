@@ -87,6 +87,12 @@ test("seller job on localnet: enveloped calldata, payload readable only by the w
 
   const endsAt = Number(record.endTime) * 1000;
   await sleep(Math.max(0, endsAt + 8000 - Date.now()));
+  // The job decides "ended" by the CHAIN clock (latest block), which can trail the wall clock on localnet: wait for it,
+  // nudging block production with a self-transfer, so the run below is not a (correct) "not ended yet" skip.
+  for (let i = 0; i < 30 && (await plain.getBlock("latest")).timestamp < Number(record.endTime) + 6; i += 1) {
+    await (await admin.sendTransaction({ to: admin.address, value: 0 })).wait();
+    await sleep(2000);
+  }
   // The seller bot finalizes its own ended auction on its next run (nobody online: presence is not needed for that).
   store.state.config.presenceMode = "sweep";
   const second = await run();
