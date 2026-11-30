@@ -8,6 +8,7 @@ const buildTemplate = ({
   rateLimit = "20", globalRateLimit = "600", reservedConcurrency = 1,
   pidMode = "allowlist", maxPayouts = "", requiredStudyId = "", adminSecretArn = "", faucetCodeDir, monitorCodeDir,
   factoryAddress = "", sweepAddress = "", sweepIdleMinutes = 30, sweepRateLimit = "600", sweepGlobalRateLimit = "6000",
+  statusRateLimit = "3000", statusGlobalRateLimit = "30000",
   // Seller bots: everything below is inert unless sellerSecretArn is given (the template is then identical to a stack without them).
   sellerSecretArn = "", sellerSchedule = "rate(1 minute)", sellerBotAddresses = "", sellerLowBalance = 0.5, sellerFundingMaxWei = "0", sellerCodeDir,
 }) => {
@@ -22,6 +23,8 @@ const policy = (statement) => ({ PolicyName: "inline", PolicyDocument: { Version
     FAUCET_TABLE: { Ref: "FaucetTable" }, RATE_TABLE: { Ref: "RateTable" }, RATE_TTL_GRACE_SECONDS: "60", RATE_SALT_SECRET_ID: { Ref: "RateSaltSecret" },
     CHAIN_ID: String(chainId), FAUCET_AMOUNT_WEI: amountWei,
     RATE_LIMIT_PER_WINDOW: rateLimit, GLOBAL_RATE_LIMIT_PER_WINDOW: String(globalRateLimit), RATE_WINDOW_SECONDS: "600",
+    // GET /status (every page load; a lab shares one NAT address). /claim keeps the small limits above.
+    STATUS_RATE_LIMIT_PER_WINDOW: String(statusRateLimit), STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW: String(statusGlobalRateLimit),
     FAUCET_PID_MODE: pidMode, FAUCET_MAX_PAYOUTS: String(maxPayouts),
     SWEEP_ADDRESS: sweepAddress || faucetAddress || "", SWEEP_IDLE_MINUTES: String(sweepIdleMinutes),
     // A whole lab shares one NAT address: every participant heartbeats every 2 minutes and re-arms on activity.

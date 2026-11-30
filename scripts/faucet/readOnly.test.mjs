@@ -59,11 +59,20 @@ test("a sweep config without a configured sweep address answers null instead of 
 });
 
 test("rate limits are shared with the signing function (same table, scopes and salt)", async () => {
-  const t = setup({ config: { rateLimit: 3 } });
+  const t = setup({ config: { statusRateLimit: 3 } });
   assert.equal((await t.call(t.read, "/status")).statusCode, 200);
   assert.equal((await t.call(t.signer, "/status")).statusCode, 200);
   assert.equal((await t.call(t.read, "/status")).statusCode, 200);
   assert.equal((await t.call(t.signer, "/status")).statusCode, 429, "the fourth request from the same caller is over the limit on either function");
   assert.equal((await t.call(t.read, "/status")).statusCode, 429);
   assert.equal((await t.call(t.read, "/status", "GET", { ip: "203.0.113.5" })).statusCode, 200, "another caller is not affected");
+});
+
+test("/status does not use the small /claim limit: a lab behind one address can load many pages", async () => {
+  const t = setup({ config: { rateLimit: 2, globalRateLimit: 5 } });
+  for (let i = 0; i < 50; i += 1) assert.equal((await t.call(t.read, "/status")).statusCode, 200, `page load ${i + 1}`);
+  const tight = setup({ config: { rateLimit: 1000, globalRateLimit: 10000, statusRateLimit: 1000, statusGlobalRateLimit: 2 } });
+  const codes = [];
+  for (let i = 0; i < 3; i += 1) codes.push((await tight.call(tight.read, "/status", "GET", { ip: `192.0.2.${i}` })).statusCode);
+  assert.deepEqual(codes, [200, 200, 429], "the global status limit still applies");
 });

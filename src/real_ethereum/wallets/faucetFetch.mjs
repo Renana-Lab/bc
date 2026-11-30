@@ -18,19 +18,51 @@ export const isRetryableStatus = (status) => RETRYABLE_STATUSES.has(status);
 // +-25 % so a lab full of pages that loaded together does not retry in lockstep.
 export const jitteredDelay = (ms, random = Math.random) => Math.round(ms * (0.75 + random() * 0.5));
 
-// fetch() with retries on network errors and 429/502/503/504. Resolves the last Response (which may still be a
-// retryable status once the tries are used up) or rejects with the last network error.
-export const fetchWithRetry = async (fetchImpl, url, init, { delays = RETRY_DELAYS_MS, sleep = defaultSleep, random = Math.random } = {}) => {
+// Retry-After in ms (delta seconds or an HTTP date), or null when absent or unreadable. Cross-origin, the browser only
+// exposes it when the server lists it in Access-Control-Expose-Headers; without it this is null and the body decides.
+export const retryAfterMs = (response, nowMs = Date.now()) => {
+  const raw = response?.headers?.get?.("retry-after");
+  if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+  const text = String(raw).trim();
+  if (/^\d+$/.test(text)) return Number(text) * 1000;
+  const at = Date.parse(text);
+  return Number.isFinite(at) ? Math.max(0, at - nowMs) : null;
+};
+
+// The faucet's own per-window limit answers 429 { "error": "rate_limited" } with Retry-After = the window (600 s). Retrying
+// it cannot succeed within our delays and only adds to the caller's counters, so it is final. AWS throttles (429 with
+// "Rate Exceeded" / ReservedFunctionConcurrentInvocationLimitExceeded, not that JSON) clear in moments and are retried.
+const readJsonQuietly = async (response) => {
+  try {
+    const copy = typeof response.clone === "function" ? response.clone() : response;
+    return typeof copy.json === "function" ? await copy.json() : null;
+  } catch {
+    return null;
+  }
+};
+export const isApplicationRateLimit = async (response, delays = RETRY_DELAYS_MS, nowMs = Date.now()) => {
+  if (response?.status !== 429) return false;
+  const after = retryAfterMs(response, nowMs);
+  if (after !== null && after > Math.max(0, ...delays)) return true;
+  const body = await readJsonQuietly(response);
+  return body !== null && typeof body === "object" && body.error === "rate_limited";
+};
+
+// fetch() with retries on network errors, AWS throttles (429) and 502/503/504. Resolves the last Response (which may still be
+// a retryable status once the tries are used up, or the faucet's own 429 "rate_limited", returned at once) or rejects with
+// the last network error. A short Retry-After (no longer than the largest delay) replaces the next delay.
+export const fetchWithRetry = async (fetchImpl, url, init, { delays = RETRY_DELAYS_MS, sleep = defaultSleep, random = Math.random, now = Date.now } = {}) => {
   for (let attempt = 0; ; attempt += 1) {
     let response = null;
     let failure = null;
     try { response = await fetchImpl(url, init); } catch (error) { failure = error || new Error("network"); }
-    const retry = failure !== null || isRetryableStatus(response.status);
+    const retry = failure !== null || (isRetryableStatus(response.status) && !(await isApplicationRateLimit(response, delays, now())));
     if (!retry || attempt >= delays.length) {
       if (failure) throw failure;
       return response;
     }
-    await sleep(jitteredDelay(delays[attempt], random));
+    const after = failure === null ? retryAfterMs(response, now()) : null;
+    await sleep(after !== null ? after : jitteredDelay(delays[attempt], random));
   }
 };
 

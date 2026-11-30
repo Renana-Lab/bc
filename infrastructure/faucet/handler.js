@@ -92,6 +92,10 @@ const loadConfig = (env = process.env) => {
     adminSecretTtlMs: Number(env.ADMIN_SECRET_TTL_SECONDS || 60) * 1000,
     rateLimit: Number(env.RATE_LIMIT_PER_WINDOW || 20),
     globalRateLimit: Number(env.GLOBAL_RATE_LIMIT_PER_WINDOW || 600),
+    // GET /status is read on every page load and a whole lab shares one NAT address, so it has its own generous counters
+    // (the small rateLimit above is for /claim, where it throttles code guessing).
+    statusRateLimit: Number(env.STATUS_RATE_LIMIT_PER_WINDOW || 3000),
+    statusGlobalRateLimit: Number(env.STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW || 30000),
     rateWindowSeconds: Number(env.RATE_WINDOW_SECONDS || 600),
     rateTtlGraceSeconds: Number(env.RATE_TTL_GRACE_SECONDS || 60),
     leaseSeconds: Number(env.LEASE_SECONDS || 60),
@@ -326,7 +330,7 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
 
   // GET /status: public, exposes only { open, updatedAt, pidMode } (pidMode lets the browser decide which ids to send).
   const status = async (request) => {
-    if (await overLimit(request, "st:", "st-global", config.rateLimit, config.globalRateLimit)) return rateLimited();
+    if (await overLimit(request, "st:", "st-global", config.statusRateLimit ?? 3000, config.statusGlobalRateLimit ?? 30000)) return rateLimited();
     return json(200, publicState(await readState()));
   };
 

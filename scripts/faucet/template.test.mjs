@@ -80,6 +80,19 @@ test("globalRateLimit is wired into GLOBAL_RATE_LIMIT_PER_WINDOW (default 600) n
   assert.equal(raised.GLOBAL_RATE_LIMIT_PER_WINDOW, "3000");
 });
 
+test("GET /status has its own generous limits (default 3000 / 30000) on both functions, apart from /claim's", () => {
+  const make = (extra = {}) => buildTemplate({ origins: "x", rpcUrl: "u", chainId: 23295, amountWei: "1", lowBalance: 1, faucetCodeDir: "a", monitorCodeDir: "b", ...extra }).Resources;
+  for (const fn of ["FaucetFunction", "FaucetReadFunction"]) {
+    const env = make()[fn].Properties.Environment.Variables;
+    assert.equal(env.STATUS_RATE_LIMIT_PER_WINDOW, "3000", fn);
+    assert.equal(env.STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW, "30000", fn);
+    assert.equal(env.RATE_LIMIT_PER_WINDOW, "20", `${fn}: /claim keeps the small limit`);
+    const custom = make({ statusRateLimit: "500", statusGlobalRateLimit: "5000" })[fn].Properties.Environment.Variables;
+    assert.equal(custom.STATUS_RATE_LIMIT_PER_WINDOW, "500");
+    assert.equal(custom.STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW, "5000");
+  }
+});
+
 test("read-only function: public GETs only, no reserved concurrency, no key or admin secret, same limits and CORS", () => {
   const { FaucetReadFunction, FaucetReadUrl, FaucetFunction, FaucetUrl, RateSaltSecret } = template.Resources;
   assert.equal(FaucetReadFunction.Properties.Handler, "index.readHandler");
@@ -90,7 +103,7 @@ test("read-only function: public GETs only, no reserved concurrency, no key or a
   const signEnv = FaucetFunction.Properties.Environment.Variables;
   for (const name of ["FAUCET_SECRET_ID", "FAUCET_ADMIN_SECRET_ID", "RPC_URL", "FACTORY_ADDRESS", "FAUCET_EXPERIMENT_CODE"]) assert.equal(readEnv[name], undefined, `${name} is not given to the read-only function`);
   for (const [name, value] of Object.entries(readEnv)) assert.deepEqual(signEnv[name], value, `${name} matches the signing function`);
-  for (const name of ["RATE_LIMIT_PER_WINDOW", "GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_WINDOW_SECONDS", "SWEEP_RATE_LIMIT_PER_WINDOW", "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_SALT_SECRET_ID", "RATE_TABLE"]) assert.ok(name in readEnv, name);
+  for (const name of ["RATE_LIMIT_PER_WINDOW", "GLOBAL_RATE_LIMIT_PER_WINDOW", "STATUS_RATE_LIMIT_PER_WINDOW", "STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_WINDOW_SECONDS", "SWEEP_RATE_LIMIT_PER_WINDOW", "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_SALT_SECRET_ID", "RATE_TABLE"]) assert.ok(name in readEnv, name);
   assert.deepEqual(FaucetReadUrl.Properties.Cors, FaucetUrl.Properties.Cors, "identical CORS");
   assert.equal(FaucetReadUrl.Properties.AuthType, "NONE");
   assert.equal(RateSaltSecret.Type, "AWS::SecretsManager::Secret");

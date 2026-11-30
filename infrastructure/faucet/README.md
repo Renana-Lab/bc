@@ -39,8 +39,10 @@ A reverted transfer (for example a contract address that rejects plain transfers
 
 The limits count requests per 10-minute window (`RATE_WINDOW_SECONDS`): `RATE_LIMIT_PER_WINDOW` per caller (default 20, deploy flag
 `--rate-limit`) and `GLOBAL_RATE_LIMIT_PER_WINDOW` for everyone together (default 600, deploy flag `--global-rate-limit`). In a lab, a whole
-room usually shares ONE public IP (the lab's NAT) and every participant's page makes a status read plus a claim, often at the same minute, so the
-per-caller limit trips first and the browser sees `429 rate_limited`. The app retries a rate-limited or failed auto-claim once after 5-15 s, never
+room usually shares ONE public IP (the lab's NAT) and every participant's page makes a claim, often at the same minute, so the
+per-caller limit trips first and the browser sees `429 rate_limited`. These two limits are for `/claim` only: `GET /status`, read on
+every page load, has its own counters (`STATUS_RATE_LIMIT_PER_WINDOW` default **3000** per caller, `STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW`
+default **30000**; template options `statusRateLimit` / `statusGlobalRateLimit`, set on both the signing and the read-only function). The app retries a rate-limited or failed auto-claim once after 5-15 s, never
 more, so for a lab session raise both before it starts, for example `--rate-limit 300 --global-rate-limit 3000` for about 100 participants on one
 network, and lower them again afterwards (or edit the two Lambda environment variables directly). The admin password limits are separate and unchanged.
 
@@ -280,8 +282,10 @@ its own Function URL (output `FaucetReadApiUrl`, set it as `REACT_APP_FAUCET_REA
   never printed), so a caller has one counter whichever function answers. The salt used to live next to the key; a
   deploy switches to the new secret, which only resets the counters of the current 10-minute window.
 * Without `REACT_APP_FAUCET_READ_URL` (or with an older stack) the app keeps reading from `REACT_APP_FAUCET_URL`.
-* The browser retries these GETs on 429, 502-504 and network errors with backoff and jitter (about 1, 3, 7 and 15 s; 5 tries,
-  `src/real_ethereum/wallets/faucetFetch.mjs`) and treats a result that is still missing as **unknown**, never as an answer
+* The browser retries these GETs on AWS throttles (429 `Rate Exceeded`), 502-504 and network errors with backoff and jitter
+  (about 1, 3, 7 and 15 s; 5 tries, `src/real_ethereum/wallets/faucetFetch.mjs`; a `Retry-After` of 15 s or less replaces the next
+  delay). The faucet's own limit (429 with `{"error":"rate_limited"}`, or any `Retry-After` above 15 s) is not retried: it lasts
+  the rest of the 10-minute window and a retry would only add to the counters. Either way the browser treats a result that is still missing as **unknown**, never as an answer
   (for example `/prize` unknown is not "not published": the banner asks again later). A 404 on `/prize` still means
   "not published" (a faucet deployed before the prize draw). `/inbox` is not retried: the next poll, 30 s later, is the retry.
 * Abuse: the read function is not limited to one container. The per-caller and global rate limits still apply, and its role
