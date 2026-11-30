@@ -337,6 +337,9 @@ test("printCurrentDeployArgs: flags from the live settings, the experiment code 
   assert.ok(out.flags.includes("--max-payouts 40"));
   assert.ok(out.flags.includes(`--secret-arn ${ARN}`));
   assert.ok(out.flags.includes(`--factory-address ${BOT_B}`));
+  const tuned = buildFlags({ env: { ...env, STATUS_RATE_LIMIT_PER_WINDOW: "5000", STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW: "50000" } });
+  assert.ok(tuned.flags.includes("--status-rate-limit 5000"), "a tuned /status limit survives a redeploy");
+  assert.ok(tuned.flags.includes("--status-global-rate-limit 50000"));
   assert.equal(out.experimentSet, true);
   assert.equal(JSON.stringify(out).includes("SUPER-SECRET-CODE"), false);
   assert.equal(buildFlags({ env: {} }).experimentSet, false);

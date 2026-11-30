@@ -5,7 +5,7 @@ import test from "node:test";
 import { Wallet } from "ethers";
 
 const require = createRequire(import.meta.url);
-const { createFaucetHandler, READ_ONLY_ROUTES } = require("../../infrastructure/faucet/handler.js");
+const { createFaucetHandler, READ_ONLY_ROUTES, loadConfig } = require("../../infrastructure/faucet/handler.js");
 const { createMemoryStore } = require("../../infrastructure/faucet/memoryStore.js");
 
 const CONFIG = { chainId: 23293, amountWei: 10n ** 17n, rateLimit: 1000, globalRateLimit: 10000, rateWindowSeconds: 600, leaseSeconds: 60, confirmTimeoutMs: 1000, absentChecks: 1, absentDelayMs: 0, sweepAddress: "0x00000000000000000000000000000000000000aa" };
@@ -75,4 +75,17 @@ test("/status does not use the small /claim limit: a lab behind one address can 
   const codes = [];
   for (let i = 0; i < 3; i += 1) codes.push((await tight.call(tight.read, "/status", "GET", { ip: `192.0.2.${i}` })).statusCode);
   assert.deepEqual(codes, [200, 200, 429], "the global status limit still applies");
+});
+
+test("status limits: defaults 3000 / 30000; a value that is not a number falls back instead of switching the limit off", () => {
+  const base = { FAUCET_PID_MODE: "allowlist", CHAIN_ID: "23295", FAUCET_AMOUNT_WEI: "1" };
+  const defaults = loadConfig(base);
+  assert.equal(defaults.statusRateLimit, 3000);
+  assert.equal(defaults.statusGlobalRateLimit, 30000);
+  const tuned = loadConfig({ ...base, STATUS_RATE_LIMIT_PER_WINDOW: "500", STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW: "0" });
+  assert.equal(tuned.statusRateLimit, 500);
+  assert.equal(tuned.statusGlobalRateLimit, 0, "0 is a deliberate value (every /status refused), not a typo");
+  const typo = loadConfig({ ...base, STATUS_RATE_LIMIT_PER_WINDOW: "3k", STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW: "-5" });
+  assert.equal(typo.statusRateLimit, 3000);
+  assert.equal(typo.statusGlobalRateLimit, 30000);
 });
