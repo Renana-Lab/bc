@@ -42,6 +42,9 @@ const origins = read("--origins", "http://localhost:3000");
 if (/datamarketplaces\.net/.test(origins)) throw new Error("The test environment must not allow the production domain in --origins");
 const rateLimit = read("--rate-limit", "20");
 const globalRateLimit = read("--global-rate-limit", "600");
+// GET /status (every page load) has its own counters; see infrastructure/faucet/README.md "Lab sessions".
+const statusRateLimit = read("--status-rate-limit", "3000");
+const statusGlobalRateLimit = read("--status-global-rate-limit", "30000");
 const pidMode = read("--pid-mode", "allowlist");
 const maxPayouts = read("--max-payouts");
 const requiredStudyId = read("--required-study-id");
@@ -98,7 +101,7 @@ bundle("monitor.js", "monitor");
 if (sellerSecretArn) bundle("sellerJob.js", "seller");
 
 const template = buildTemplate({
-  origins, alertEmail, secretArn, faucetAddress, factoryAddress, rpcUrl, chainId, amountWei, lowBalance, rateLimit, globalRateLimit, reservedConcurrency,
+  origins, alertEmail, secretArn, faucetAddress, factoryAddress, rpcUrl, chainId, amountWei, lowBalance, rateLimit, globalRateLimit, statusRateLimit, statusGlobalRateLimit, reservedConcurrency,
   pidMode, maxPayouts, requiredStudyId, adminSecretArn, sweepAddress: process.env.SWEEP_ADDRESS || faucetAddress, sweepIdleMinutes: Number(process.env.SWEEP_IDLE_MINUTES || 30),
   faucetCodeDir: path.join(work, "faucet"), monitorCodeDir: path.join(work, "monitor"),
   sellerSecretArn, sellerSchedule, sellerBotAddresses, sellerLowBalance, sellerFundingMaxWei, sellerCodeDir: path.join(work, "seller"),

@@ -31,6 +31,8 @@ const buildFlags = ({ env, parameters = {}, tags = {}, extra = {} }) => {
   add("--required-study-id", env.FAUCET_REQUIRED_STUDY_ID);
   add("--rate-limit", env.RATE_LIMIT_PER_WINDOW);
   add("--global-rate-limit", env.GLOBAL_RATE_LIMIT_PER_WINDOW);
+  add("--status-rate-limit", env.STATUS_RATE_LIMIT_PER_WINDOW);
+  add("--status-global-rate-limit", env.STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW);
   add("--faucet-address", env.FAUCET_ADDRESS);
   add("--factory-address", parameters.FactoryAddress || env.FACTORY_ADDRESS);
   add("--secret-arn", env.FAUCET_SECRET_ID);

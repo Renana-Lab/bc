@@ -67,6 +67,11 @@ const scrub = (value) =>
     .replace(/\b[0-9a-fA-F]{64}\b/g, "[hex]")
     .slice(0, 200);
 
+const limitOr = (value, fallback) => {
+  const text = String(value ?? "").trim();
+  const number = Number(text);
+  return text !== "" && Number.isFinite(number) && number >= 0 ? number : fallback;
+};
 const loadConfig = (env = process.env) => {
   const chainId = Number(env.CHAIN_ID || 23295);
   if (!SAPPHIRE_CHAIN_IDS.has(chainId)) throw new Error("CHAIN_ID must be a Sapphire testnet or localnet id");
@@ -92,6 +97,11 @@ const loadConfig = (env = process.env) => {
     adminSecretTtlMs: Number(env.ADMIN_SECRET_TTL_SECONDS || 60) * 1000,
     rateLimit: Number(env.RATE_LIMIT_PER_WINDOW || 20),
     globalRateLimit: Number(env.GLOBAL_RATE_LIMIT_PER_WINDOW || 600),
+    // GET /status is read on every page load and a whole lab shares one NAT address, so it has its own generous counters
+    // (the small rateLimit above is for /claim, where it throttles code guessing).
+    // A value that is not a number (a typo like "3k") falls back to the default instead of turning the limit off (NaN).
+    statusRateLimit: limitOr(env.STATUS_RATE_LIMIT_PER_WINDOW, 3000),
+    statusGlobalRateLimit: limitOr(env.STATUS_GLOBAL_RATE_LIMIT_PER_WINDOW, 30000),
     rateWindowSeconds: Number(env.RATE_WINDOW_SECONDS || 600),
     rateTtlGraceSeconds: Number(env.RATE_TTL_GRACE_SECONDS || 60),
     leaseSeconds: Number(env.LEASE_SECONDS || 60),
@@ -326,7 +336,7 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
 
   // GET /status: public, exposes only { open, updatedAt, pidMode } (pidMode lets the browser decide which ids to send).
   const status = async (request) => {
-    if (await overLimit(request, "st:", "st-global", config.rateLimit, config.globalRateLimit)) return rateLimited();
+    if (await overLimit(request, "st:", "st-global", config.statusRateLimit ?? 3000, config.statusGlobalRateLimit ?? 30000)) return rateLimited();
     return json(200, publicState(await readState()));
   };
 
