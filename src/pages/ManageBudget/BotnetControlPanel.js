@@ -64,6 +64,8 @@ import {
   getBidDecision as getSharedBidDecision,
 } from "../../botnet/cyclePlanner.mjs";
 import { BOT_SCHEDULER_TICK_EVENT } from "../../botnet/runtimeEvents";
+import { readSellerBotStrategy } from "../../botnet/sellerBotList";
+import { useSellerBotListSync } from "../../botnet/useSellerBotListSync";
 import { getTargetNetwork } from "../../real_ethereum/sapphireNetworks";
 
 // Block explorer link for the configured Sapphire network; undefined when it has none.
@@ -534,6 +536,7 @@ export const getStrategy = (bot) => {
     enableBidding: toBool(overrides.ENABLE_BIDDING, true),
     enableFinalize: toBool(overrides.ENABLE_FINALIZE, true),
     skipIfWinning: toBool(overrides.SKIP_IF_WINNING, true),
+    ...readSellerBotStrategy(),
   };
 };
 
@@ -1099,6 +1102,8 @@ const BotnetControlPanel = ({
   externalScheduler = false,
 }) => {
   const activeFactoryAddress = getActiveFactoryAddress();
+  // Buyer bots skip seller-bot auctions; the list must not depend on the Seller bots card. Until it is known they bid on nothing.
+  const sellerBotList = useSellerBotListSync();
   const keyFileInputRef = useRef(null);
   const rpcIndexRef = useRef(0);
   const registryCooldownUntilRef = useRef(0);
@@ -2233,6 +2238,23 @@ const BotnetControlPanel = ({
               Reading local bot state...
             </Typography>
           </Box>
+        )}
+
+        {!sellerBotList.listKnown && (
+          <Alert
+            severity="warning"
+            data-testid="seller-bot-list-unknown"
+            action={
+              <Button color="inherit" size="small" onClick={sellerBotList.retry}>
+                Retry
+              </Button>
+            }
+            sx={{ mt: 1.5 }}
+          >
+            {sellerBotList.status === "needs_credentials"
+              ? "Buyer bots are not bidding: seller bots run on this faucet and their addresses are not loaded in this browser. Sign in with the admin wallet, or enter the faucet admin password in the Seller bots card."
+              : "Buyer bots are not bidding until the seller-bot list loads (the faucet could not be reached). It is retried every 5 minutes."}
+          </Alert>
         )}
 
         {rpcNotice && (
