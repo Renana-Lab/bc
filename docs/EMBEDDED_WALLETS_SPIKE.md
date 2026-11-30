@@ -88,13 +88,23 @@ app (web3.js / personal_sign) -> paratime wrapper (encrypts calldata) -> guard -
   derived from the pid. Opening the same pid on another device or browser gives a new, empty wallet, and the faucet
   refuses its claim because that pid was already paid. Participants should use one browser for the whole study and
   keep the proof file below. There is deliberately no "copy my link" button.
+* **Shared lab computers:** without `?pid=`, the browser reuses the last pid it stored, so the next participant on the
+  same browser profile inherits the previous one's pid and wallet (and can sign a proof for it). Clear the site data
+  between participants, or hand out per-participant `?pid=` links.
+* **Admins:** the admin-path skip is decided once, on the first page the browser loads. An admin who lands on `/` and
+  then opens `/manage-budget` keeps the generated-pid wallet; land directly on an admin page (or use the admin key slot).
+  A browser that previously had a pid-less (`default` scope) wallet moves to a new, empty generated-pid wallet.
+* The passphrase panel (`REACT_APP_LOCAL_WALLET_PASSPHRASE=required`) uses the same pid generation.
 * **Ownership proof:** **Prove this wallet is mine** signs the EIP-191 message
   `Renana Lab auction experiment - I own wallet <checksummed address> - <experiment id>` (experiment id: `?exp=`, else
   `REACT_APP_EXPERIMENT_ID`, else `default`) and shows and downloads `{address, message, signature}`. The panel offers it
-  once per browser right after the first successful faucet claim, from the "Prize proof" button (bottom-left).
+  once per browser right after a faucet claim that actually paid (not `already_paid`), from the "Prize proof" button (bottom-left).
+  An invalid `REACT_APP_EXPERIMENT_ID` (not 1-64 of `A-Z a-z 0-9 _ . ~ -`) is ignored.
   The proof file is the participant's portable evidence if the browser's data is lost. The private key is never exported.
 * **Admin:** the "Verify prize claim" card on `/manage-budget` checks a pasted proof file (or address + signature +
-  experiment id) with `ethers.verifyMessage` against the winning address, locally.
+  experiment id) with `ethers.verifyMessage` against the winning address, locally. An optional expected experiment id
+  refuses proofs signed for another experiment. **The file is a bearer proof** (fixed message, no nonce): anyone holding
+  a copy gets a match, so confirm the claimant another way (e.g. a fresh signature from the same browser) before paying.
 
 ## Gas / gasless feasibility (Oasis `EIP155Signer`, localnet only)
 

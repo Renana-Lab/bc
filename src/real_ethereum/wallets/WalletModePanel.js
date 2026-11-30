@@ -293,7 +293,9 @@ const InvisibleWalletHost = () => {
   const [address, setAddress] = useState("");
   const [needsMigration, setNeedsMigration] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const [justClaimed, setJustClaimed] = useState(false); // the auto-claim paid this page load: offer the proof file once
+  const [justClaimed, setJustClaimed] = useState(false); // the faucet paid this page load: offer the proof file once
+  const mounted = useRef(false); // autoClaim shares one attempt per address (Strict Mode), so check mount, not the effect run
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [unsupported, setUnsupported] = useState(""); // "" | "storage" | "unreadable"
   const { isAdmin } = useIsAdminWallet();
 
@@ -331,8 +333,8 @@ const InvisibleWalletHost = () => {
     autoClaim({
       faucetUrl, address, strictPid, openPid, studyId, experimentCode,
       readBalance: () => provider.request({ method: "eth_getBalance", params: [address, "latest"] }),
-    }).then((result) => { if (!cancelled && result === "claimed") setJustClaimed(true); })
-      .finally(() => { if (!cancelled) setPreparing(false); });
+      onPaid: () => { if (mounted.current) setJustClaimed(true); }, // "paid" only, never "already_paid"
+    }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; };
   }, [adminSlot, address, faucetUrl, strictPid, openPid, studyId, experimentCode, provider]);
 

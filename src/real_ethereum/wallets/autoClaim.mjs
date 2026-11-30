@@ -13,7 +13,9 @@ const inflight = new Map(); // address -> promise. At most one attempt per addre
 
 // Resolves "claimed" | "skipped" | "failed". Never rejects. Concurrent / repeated calls for one address share the
 // first attempt (React Strict Mode, re-renders), so there can be no loop.
-export const autoClaim = ({ faucetUrl, address, strictPid, openPid, studyId, experimentCode, readBalance, fetchImpl, sleep, maxWaitMs = 40000, random = Math.random }) => {
+// `onPaid` (optional) runs only when the faucet actually paid this attempt ("paid"), not for "already_paid":
+// "claimed" covers both, and an already-paid pid on a new browser means a new, empty wallet.
+export const autoClaim = ({ faucetUrl, address, strictPid, openPid, studyId, experimentCode, readBalance, fetchImpl, sleep, maxWaitMs = 40000, random = Math.random, onPaid }) => {
   if (!faucetUrl || !address) return Promise.resolve("skipped");
   const key = String(address).toLowerCase();
   if (inflight.has(key)) return inflight.get(key);
@@ -30,15 +32,17 @@ export const autoClaim = ({ faucetUrl, address, strictPid, openPid, studyId, exp
       if (!pid) return "skipped";
       // "already_paid" resolves like "paid": nothing to tell the participant. Faucet errors reject and are swallowed below.
       const claim = () => claimFunds({ faucetUrl, pid, address, studyId, experimentCode, fetchImpl, ...(sleep ? { sleep } : {}) });
+      let claimStatus;
       try {
-        await claim();
+        claimStatus = await claim();
       } catch (error) {
         // The faucet has a per-window rate limit that a whole lab session can hit at once: one jittered retry
         // (still within this single attempt per page load, never a loop). Other refusals are final.
         if (!RETRYABLE_CODES.has(error?.code)) throw error;
         await (sleep || defaultSleep)(RETRY_MIN_MS + Math.floor(random() * (RETRY_MAX_MS - RETRY_MIN_MS)));
-        await claim();
+        claimStatus = await claim();
       }
+      if (claimStatus === "paid") { try { onPaid?.(); } catch { /* never breaks the claim */ } }
       return "claimed";
     } catch {
       return "failed";

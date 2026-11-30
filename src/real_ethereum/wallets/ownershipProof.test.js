@@ -12,6 +12,9 @@ describe("ownership proof", () => {
     expect(resolveExperimentId("Exp_1", {})).toBe("Exp_1");
     expect(resolveExperimentId("", { REACT_APP_EXPERIMENT_ID: "Lab2026" })).toBe("Lab2026");
     expect(resolveExperimentId("", {})).toBe("default");
+    // an invalid env value (too long, spaces, line breaks) is ignored instead of producing unverifiable proofs
+    for (const bad of ["x".repeat(65), "two words", "a\nb"]) expect(resolveExperimentId("", { REACT_APP_EXPERIMENT_ID: bad })).toBe("default");
+    expect(buildOwnershipMessage(participant.address, "a\nb")).toMatch(/ - default$/);
   });
 
   test("sign and verify round trip: match against the winning address", async () => {
@@ -29,6 +32,20 @@ describe("ownership proof", () => {
     expect(verifyOwnershipProof({ proof: typed, winningAddress: participant.address }).match).toBe(true);
     const wrongExp = parseProofInput({ address: proof.address, signature: proof.signature, experimentId: "Exp_2" });
     expect(verifyOwnershipProof({ proof: wrongExp, winningAddress: participant.address }).match).toBe(false);
+  });
+
+  test("an expected experiment id refuses a proof signed for another experiment", async () => {
+    const proof = await createOwnershipProof({ signMessage: sign(participant), address: participant.address, experimentId: "Pilot" });
+    expect(verifyOwnershipProof({ proof, winningAddress: participant.address, expectedExperimentId: "Exp_1" }))
+      .toMatchObject({ match: false, reason: expect.stringMatching(/"Pilot", not "Exp_1"/) });
+    expect(verifyOwnershipProof({ proof, winningAddress: participant.address, expectedExperimentId: "Pilot" }).match).toBe(true);
+  });
+
+  test("typed-in proof with the wrong experiment id explains the mismatch instead of hinting at forgery", async () => {
+    const proof = await createOwnershipProof({ signMessage: sign(participant), address: participant.address, experimentId: "Exp_1" });
+    const result = verifyOwnershipProof({ proof: parseProofInput({ address: proof.address, signature: proof.signature }), winningAddress: participant.address });
+    expect(result.match).toBe(false);
+    expect(result.reason).toMatch(/does not verify for experiment id "default"/);
   });
 
   test("rejects a proof checked against a different winning address", async () => {

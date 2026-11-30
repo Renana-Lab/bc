@@ -161,3 +161,16 @@ describe("faucet rate limit: one jittered retry", () => {
     expect(f.claims()).toBe(1);
   });
 });
+
+test("onPaid runs only for an actual payment, never for already_paid, failures or skips", async () => {
+  const onPaid = jest.fn();
+  expect(await autoClaim(base({ fetchImpl: faucet().fetchImpl, onPaid }))).toBe("claimed");
+  expect(onPaid).toHaveBeenCalledTimes(1);
+  onPaid.mockClear();
+  expect(await autoClaim(base({ fetchImpl: faucet({ claim: reply(200, { status: "already_paid" }) }).fetchImpl, address: address(2), onPaid }))).toBe("claimed");
+  expect(await autoClaim(base({ fetchImpl: faucet({ claim: reply(403, { error: "not_allowed" }) }).fetchImpl, address: address(3), onPaid }))).toBe("failed");
+  expect(await autoClaim(base({ fetchImpl: faucet({ open: false }).fetchImpl, address: address(4), onPaid }))).toBe("skipped");
+  expect(onPaid).not.toHaveBeenCalled();
+  // a throwing callback never turns a payment into a failure
+  expect(await autoClaim(base({ fetchImpl: faucet().fetchImpl, address: address(5), onPaid: () => { throw new Error("x"); } }))).toBe("claimed");
+});

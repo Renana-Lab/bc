@@ -352,6 +352,15 @@ describe("shared link and ownership proof", () => {
     expect(second.container.textContent).toBe("Prize proof");
   });
 
+  test("already_paid (same pid, new browser = new empty wallet) never offers the proof", async () => {
+    useFaucet({ claim: reply(200, { status: "already_paid" }) });
+    const view = render(<WalletModePanel />);
+    await waitFor(() => expect(claimCalls).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
+    expect(screen.queryByTestId("proof-offer")).toBeNull();
+    expect(view.container.textContent).toBe("Prize proof");
+  });
+
   test("the panel offers only the proof: no personal link, no claim that a link reopens the wallet", async () => {
     window.localStorage.setItem("data-market:ownership-proof-offered", ADDRESS);
     render(<WalletModePanel />);
