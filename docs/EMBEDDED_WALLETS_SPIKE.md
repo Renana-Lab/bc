@@ -76,6 +76,22 @@ app (web3.js / personal_sign) -> paratime wrapper (encrypts calldata) -> guard -
 * Testnet and AWS test-environment preparation (not run): `docs/TEST_ENVIRONMENT.md`, `docs/SAPPHIRE_TESTNET_RUNBOOK.md`,
   `scripts/sapphire/deployTestnet.js`. Rate-limit records are in a separate salted-HMAC table with a short TTL and are never joined with codes.
 
+## Shared link and prize-claim proof
+
+* **Shared link:** a participant who opens the site without `?pid=` gets a random 20-character letters/digits id
+  (`crypto.getRandomValues`, ~119 bits). It is stored in `localStorage` and written into the address bar with
+  `history.replaceState`, so the normal pid flow (wallet scope, faucet claim in `pidMode: open`, heartbeats) runs unchanged
+  and then strips it again. Reuse order: this tab's id, then this browser's last id, then the generated one. An explicit
+  `?pid=` / `?PROLIFIC_PID=` always wins (even an invalid one, which is then rejected as before). Admin pages
+  (`/admin*`, `/manage-budget`) and the admin key slot never get a generated id. "My study link" (bottom-left) has
+  **Copy my personal link** (`/?pid=...`, plus `&exp=` when known) to reopen the same identity on another device.
+* **Ownership proof:** **Prove this wallet is mine** signs the EIP-191 message
+  `Renana Lab auction experiment - I own wallet <checksummed address> - <experiment id>` (experiment id: `?exp=`, else
+  `REACT_APP_EXPERIMENT_ID`, else `default`) and shows and downloads `{address, message, signature}`. The panel offers it
+  once per browser right after the first successful faucet claim. The private key is never exported.
+* **Admin:** the "Verify prize claim" card on `/manage-budget` checks a pasted proof file (or address + signature +
+  experiment id) with `ethers.verifyMessage` against the winning address, locally.
+
 ## Gas / gasless feasibility (Oasis `EIP155Signer`, localnet only)
 
 Test: `scripts/sapphire/gasless/gaslessFeasibility.test.mjs` with test-only contracts in
