@@ -1,4 +1,5 @@
 import { adminAuthFailure, adminAuthHeaders, adminBodyAuth } from "./adminAuthHeaders.mjs";
+import { faucetReadUrl, fetchWithRetry } from "./faucetFetch.mjs";
 
 // Browser client for the protected faucet (infrastructure/faucet). Turns every failure into a short,
 // friendly message instead of a raw "Failed to fetch" or an error code. Nothing here logs the participant id.
@@ -29,9 +30,10 @@ const friendly = (code) => FAUCET_MESSAGES[code] || "Faucet request refused.";
 
 // GET /status -> { open: true|false|null, updatedAt, pidMode }. null means "unknown" (unreachable); never throws.
 // pidMode ("allowlist" | "prolific" | "open" | null) tells the app whether non-hex ids may be sent.
-export const fetchFaucetStatus = async ({ faucetUrl, fetchImpl = (...args) => fetch(...args) }) => {
+// 429 (Lambda concurrency limit) and network errors are retried with backoff first (faucetFetch.mjs); `retry` overrides it.
+export const fetchFaucetStatus = async ({ faucetUrl, fetchImpl = (...args) => fetch(...args), retry }) => {
   try {
-    const response = await fetchImpl(`${baseUrl(faucetUrl)}/status`, { method: "GET" });
+    const response = await fetchWithRetry(fetchImpl, `${faucetReadUrl(faucetUrl)}/status`, { method: "GET" }, retry);
     const body = await readJson(response);
     if (!response.ok || typeof body.open !== "boolean") return { open: null, updatedAt: null, pidMode: null };
     const pidMode = ["allowlist", "prolific", "open"].includes(body.pidMode) ? body.pidMode : null;

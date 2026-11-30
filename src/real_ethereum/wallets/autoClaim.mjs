@@ -25,7 +25,7 @@ export const autoClaim = ({ faucetUrl, address, strictPid, openPid, studyId, exp
       let balance = null;
       try { balance = BigInt(await readBalance()); } catch { balance = null; } // unknown balance: let the faucet decide
       if (balance !== null && balance >= AUTO_CLAIM_MIN_WEI) return "skipped";
-      const status = await fetchFaucetStatus({ faucetUrl, fetchImpl });
+      const status = await fetchFaucetStatus({ faucetUrl, fetchImpl, ...(sleep ? { retry: { sleep } } : {}) });
       if (status.open === false) return "skipped";
       // Open mode accepts any printable id; otherwise only the strict formats are ever sent.
       const pid = status.pidMode === "open" ? openPid || strictPid : strictPid;

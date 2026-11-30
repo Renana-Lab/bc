@@ -1,5 +1,6 @@
 import { getAddress, isAddress } from "ethers";
 import { adminAuthFailure, adminAuthHeaders, adminBodyAuth } from "./adminAuthHeaders.mjs";
+import { faucetReadUrl, fetchWithRetry, isRetryableStatus } from "./faucetFetch.mjs";
 
 // Browser client for the faucet's prize-draw endpoints (infrastructure/faucet/prize.js).
 // The claim message must stay byte-identical to the faucet's prizeClaimMessage (scripts/faucet/prize.test.mjs checks it).
@@ -11,22 +12,29 @@ export const prizeClaimMessage = (drawId, winnerAddress, name, contact) =>
 export const MAX_NAME_CHARS = 100;
 export const MAX_CONTACT_CHARS = 200;
 const NOT_PUBLISHED = Object.freeze({ published: false, drawId: null, winnerAddress: null });
+// published: null = unknown (throttled, unreachable or a server error): show nothing yet and ask again later.
+export const PRIZE_UNKNOWN = Object.freeze({ published: null, drawId: null, winnerAddress: null });
 const baseUrl = (faucetUrl) => String(faucetUrl || "").replace(/\/+$/, "");
 const readJson = async (response) => (await response.json().catch(() => null)) ?? {};
 const defaultFetch = (...args) => fetch(...args);
 
-// GET /prize. Anything other than a well-formed published answer counts as "not published": a faucet deployed before
-// this feature answers 404, and an unreachable faucet must not show a result either. Never throws.
-export const fetchPrize = async ({ faucetUrl, fetchImpl = defaultFetch }) => {
+// GET /prize. Never throws.
+//  * { published: true, ... }  a well-formed published draw.
+//  * NOT_PUBLISHED             the faucet says so, or answers 404 (a faucet deployed before this feature), or a malformed body.
+//  * PRIZE_UNKNOWN             429 (the signing Lambda's concurrency limit), network errors and 5xx after the retries in
+//                              faucetFetch.mjs: nothing is known, so nothing may be shown as a result.
+export const fetchPrize = async ({ faucetUrl, fetchImpl = defaultFetch, retry }) => {
   if (!faucetUrl) return NOT_PUBLISHED;
   try {
-    const response = await fetchImpl(`${baseUrl(faucetUrl)}/prize`, { method: "GET" });
+    const response = await fetchWithRetry(fetchImpl, `${faucetReadUrl(faucetUrl)}/prize`, { method: "GET" }, retry);
+    if (response.status === 404) return NOT_PUBLISHED;
+    if (isRetryableStatus(response.status) || response.status >= 500) return PRIZE_UNKNOWN;
     if (!response.ok) return NOT_PUBLISHED;
     const body = await readJson(response);
     if (body.published !== true || typeof body.drawId !== "string" || !body.drawId || !isAddress(String(body.winnerAddress || ""))) return NOT_PUBLISHED;
     return { published: true, drawId: body.drawId, winnerAddress: getAddress(body.winnerAddress) };
   } catch {
-    return NOT_PUBLISHED;
+    return PRIZE_UNKNOWN;
   }
 };
 
