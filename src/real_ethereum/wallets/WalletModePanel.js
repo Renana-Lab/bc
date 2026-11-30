@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getWalletMode, getWalletScopeOverride, isPassphraseRequired } from "./walletMode.mjs";
 import { WALLET_UNREADABLE } from "./silentVault.mjs";
-import { getParticipantContext, requestPersistentStorage, stripParticipantParams } from "./participantId.mjs";
+import { ensureParticipantIdInUrl, getParticipantContext, requestPersistentStorage, stripParticipantParams } from "./participantId.mjs";
+import ParticipantIdentityPanel from "./ParticipantIdentityPanel";
 import { claimFunds, fetchFaucetStatus, FAUCET_MESSAGES } from "./faucetClient.mjs";
 import { autoClaim } from "./autoClaim.mjs";
 import { scopeIdFor } from "./silentVault.mjs";
@@ -27,6 +28,24 @@ const formatBalance = (wei) => {
   return `${wei / unit}.${String((wei % unit) / 10n ** 14n).padStart(4, "0")}`;
 };
 
+// Admin pages and the admin key slot never get a generated participant id: an admin's wallet scope must not change.
+const ADMIN_PATH = /^\/(admin|admin-login|manage-budget)(\/|$)/;
+
+function readParticipant() {
+  let storage;
+  try { storage = window.sessionStorage; } catch { storage = undefined; }
+  let persistentStorage;
+  try { persistentStorage = window.localStorage; } catch { persistentStorage = undefined; }
+  // Shared link without ?pid=: give this browser its own random id (or reuse the one it has) via the address bar,
+  // so the flow below runs exactly as for a lab-issued ?pid= link. An explicit ?pid= always wins.
+  if (getWalletScopeOverride() !== "admin" && !ADMIN_PATH.test(window.location.pathname)) {
+    ensureParticipantIdInUrl({ win: window, storage, persistentStorage });
+  }
+  const context = getParticipantContext({ search: window.location.search, storage, persistentStorage });
+  stripParticipantParams(window); // keep the id (a faucet capability) out of the address bar, history and Referer headers
+  return context;
+}
+
 const PassphraseWalletPanel = () => {
   const network = getTargetNetwork();
   const wallet = useMemo(() => createLocalWallet({ storage: createIndexedDbStorage() }), []);
@@ -40,15 +59,7 @@ const PassphraseWalletPanel = () => {
   const [funded, setFunded] = useState(false);
   const [balance, setBalance] = useState(null);
   // A Prolific id (?PROLIFIC_PID= / ?pid=) or lab code, plus the optional study and experiment values.
-  const { pid: strictPid, openPid, studyId, experimentCode } = useMemo(() => {
-    let storage;
-    try { storage = window.sessionStorage; } catch { storage = undefined; }
-    let persistentStorage;
-  try { persistentStorage = window.localStorage; } catch { persistentStorage = undefined; }
-  const context = getParticipantContext({ search: window.location.search, storage, persistentStorage });
-    stripParticipantParams(window); // keep the id (a faucet capability) out of the address bar, history and Referer headers
-    return context;
-  }, []);
+  const { pid: strictPid, openPid, studyId, experimentCode } = useMemo(readParticipant, []);
   const faucetUrl = process.env.REACT_APP_FAUCET_URL;
   const [faucetPidMode, setFaucetPidMode] = useState(null); // from GET /status; null = unknown
   // In open mode the server accepts any printable-ASCII id and decides; otherwise only the strict formats are sent.
@@ -222,15 +233,6 @@ const PassphraseWalletPanel = () => {
   );
 };
 
-const readParticipant = () => {
-  let storage;
-  try { storage = window.sessionStorage; } catch { storage = undefined; }
-  let persistentStorage;
-  try { persistentStorage = window.localStorage; } catch { persistentStorage = undefined; }
-  const context = getParticipantContext({ search: window.location.search, storage, persistentStorage });
-  stripParticipantParams(window); // keep the id (a faucet capability) out of the address bar, history and Referer headers
-  return context;
-};
 
 export const UNSUPPORTED_MESSAGE = "This browser is not supported for the study. Please open the link in Chrome, Edge or Firefox.";
 export const UNREADABLE_MESSAGE = "Your session could not be restored in this browser. Please reload the page and try again.";
@@ -291,6 +293,9 @@ const InvisibleWalletHost = () => {
   const [address, setAddress] = useState("");
   const [needsMigration, setNeedsMigration] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [justClaimed, setJustClaimed] = useState(false); // the faucet paid this page load: offer the proof file once
+  const mounted = useRef(false); // autoClaim shares one attempt per address (Strict Mode), so check mount, not the effect run
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [unsupported, setUnsupported] = useState(""); // "" | "storage" | "unreadable"
   const { isAdmin } = useIsAdminWallet();
 
@@ -328,6 +333,7 @@ const InvisibleWalletHost = () => {
     autoClaim({
       faucetUrl, address, strictPid, openPid, studyId, experimentCode,
       readBalance: () => provider.request({ method: "eth_getBalance", params: [address, "latest"] }),
+      onPaid: () => { if (mounted.current) setJustClaimed(true); }, // "paid" only, never "already_paid"
     }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; };
   }, [adminSlot, address, faucetUrl, strictPid, openPid, studyId, experimentCode, provider]);
@@ -350,6 +356,10 @@ const InvisibleWalletHost = () => {
       {!adminSlot && address ? (
         <AdminMessageHost wallet={wallet} address={address} faucetUrl={faucetUrl}
           strictPid={strictPid} openPid={openPid} isAdmin={isAdmin} />
+      ) : null}
+      {!adminSlot && !isAdmin && address && !needsMigration ? (
+        <ParticipantIdentityPanel wallet={wallet} address={address}
+          experimentCode={experimentCode} offerProof={justClaimed} />
       ) : null}
       {needsMigration ? <MigrationUnlock wallet={wallet} onDone={() => setNeedsMigration(false)} /> : null}
       {isAdmin && address ? (

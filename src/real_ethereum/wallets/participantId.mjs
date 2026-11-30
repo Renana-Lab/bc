@@ -102,3 +102,61 @@ export const requestPersistentStorage = (nav = globalThis.navigator) => {
   }
 };
 export const __resetPersistForTests = () => { persistRequested = false; };
+
+// ---- Shared link without ?pid= -------------------------------------------------------------------------------
+// When the lab shares ONE link for everybody, a participant arrives without ?pid=. The browser then gets its own
+// random id, which is put into the address bar so the normal pid flow above (wallet scope, faucet claim, heartbeats)
+// runs unchanged. An explicit ?pid= / ?PROLIFIC_PID= always wins; an id this browser already has is reused.
+const GENERATED_PID_KEY = "data-market:generated-participant-code";
+const BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+export const GENERATED_PID_LENGTH = 20; // ~119 bits
+
+// Letters and digits only (URL-safe), so the id also passes the strict lab-code format. Rejection sampling avoids
+// modulo bias; an id without a letter (vanishingly rare) is drawn again because the strict format needs one.
+export const generateParticipantId = ({ cryptoImpl = globalThis.crypto, length = GENERATED_PID_LENGTH } = {}) => {
+  if (!cryptoImpl?.getRandomValues) throw new Error("Secure random numbers are not available in this browser.");
+  for (;;) {
+    let id = "";
+    while (id.length < length) {
+      const bytes = cryptoImpl.getRandomValues(new Uint8Array(length * 2));
+      for (const byte of bytes) {
+        if (byte < 248 && id.length < length) id += BASE62[byte % 62]; // 248 = 4 * 62
+      }
+    }
+    if (isValidParticipantId(id)) return id;
+  }
+};
+
+const safeGet = (storage, key) => { try { return storage?.getItem(key) || ""; } catch { return ""; } };
+const safeSet = (storage, key, value) => { try { storage?.setItem(key, value); } catch { /* ignore */ } };
+
+// Returns { pid, source } with source "url" | "session" | "stored" | "generated" | "none".
+// "url": the link carries an explicit id (even an invalid one: the strict checks above then decide); nothing changes.
+// Otherwise the id is written into the address bar with history.replaceState for getParticipantContext to pick up.
+export const ensureParticipantIdInUrl = ({ win = globalThis.window, storage, persistentStorage, cryptoImpl = globalThis.crypto } = {}) => {
+  let url;
+  try { url = new URL(win.location.href); } catch { return { pid: "", source: "none" }; }
+  const explicit = url.searchParams.get("pid") || url.searchParams.get("PROLIFIC_PID");
+  if (explicit) return { pid: explicit, source: "url" };
+  const pick = (candidates) => candidates.find(isValidOpenParticipantId) || "";
+  // This tab's own id first (another tab may have changed the remembered one), then this browser's.
+  let pid = pick([safeGet(storage, OPEN_STORAGE_KEY), safeGet(storage, STORAGE_KEY)]);
+  let source = pid ? "session" : "";
+  if (!pid) {
+    pid = pick([safeGet(persistentStorage, LAST_OPEN_PID_KEY), safeGet(persistentStorage, LAST_PID_KEY), safeGet(persistentStorage, GENERATED_PID_KEY)]);
+    source = pid ? "stored" : "";
+  }
+  if (!pid) {
+    try { pid = generateParticipantId({ cryptoImpl }); } catch { return { pid: "", source: "none" }; }
+    safeSet(persistentStorage, GENERATED_PID_KEY, pid);
+    source = "generated";
+  }
+  url.searchParams.set("pid", pid);
+  try {
+    win.history.replaceState(win.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    return { pid: "", source: "none" };
+  }
+  return { pid, source };
+};
+
