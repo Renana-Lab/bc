@@ -133,6 +133,8 @@ try {
     "--query", `Stacks[0].Outputs[?OutputKey=='${key}'].OutputValue | [0]`, "--output", "text"], true);
   console.log("\nFaucet deployed.");
   console.log(`REACT_APP_FAUCET_URL=${output("FaucetApiUrl").replace(/\/$/, "")}`);
+  console.log(`REACT_APP_FAUCET_READ_URL=${output("FaucetReadApiUrl").replace(/\/$/, "")}`);
+  console.log("Set both in AWS Amplify and redeploy the app; without REACT_APP_FAUCET_READ_URL the app keeps reading from the signing function.");
   console.log(`Table for generatePids.js: ${output("FaucetTableName")}`);
   if (alertEmail) console.log(`Confirm the SNS subscription email sent to ${alertEmail}, otherwise balance alerts are not delivered.`);
   else console.log("WARNING: no --alert-email given: the low-balance alarm has no subscriber and nobody will be notified. Subscribe to the SNS topic.");
