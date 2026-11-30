@@ -61,6 +61,7 @@ import ParticipantsGasCard from "./ParticipantsGasCard";
 import FaucetFundsCard from "./FaucetFundsCard";
 import SellerBotsCard from "./SellerBotsCard";
 import VerifyPrizeClaimCard from "./VerifyPrizeClaimCard";
+import PrizeDrawCard from "./PrizeDrawCard";
 import {
   BULK_DRAFT_KEY,
   BULK_MAX_AUCTIONS,
@@ -3091,6 +3092,7 @@ const ManageBudgetPage = () => {
             <ParticipantsGasCard />
             <FaucetFundsCard />
             <SellerBotsCard />
+            <PrizeDrawCard />
             <VerifyPrizeClaimCard />
             <AdminCard
               title="Contract manager"

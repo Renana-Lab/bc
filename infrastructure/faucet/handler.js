@@ -25,6 +25,7 @@ const { Wallet, Transaction, getAddress, isAddress } = require("ethers");
 const { createAdminWalletAuth } = require("./adminWalletAuth");
 const sweep = require("./sweep");
 const inbox = require("./inbox");
+const prize = require("./prize");
 const sellerConfig = require("./sellerConfig");
 
 const PID_PATTERN = /^(?=.*[A-Za-z])[A-Za-z0-9]{8,24}$/; // same rule as src/real_ethereum/wallets/participantId.mjs
@@ -690,6 +691,102 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
     }
   };
 
+  // ---- prize draw: see prize.js. Contact details are never logged (events carry the draw id only). ----
+  // Public reads share the generous inbox-style limits (a whole lab behind one NAT loads the page at once); claims get their own small budget.
+  const prizeReadLimited = (request) => overLimit(request, "pz:", "pz-global", config.inboxRateLimit ?? 3000, config.inboxGlobalRateLimit ?? 30000);
+  const prizeClaimLimited = (request) => overLimit(request, "pzc:", "pzc-global", config.prizeClaimRateLimit ?? 30, config.prizeClaimGlobalRateLimit ?? 300);
+  const publicPrize = (stored) => (stored ? { published: true, drawId: stored.drawId, winnerAddress: stored.winnerAddress } : { published: false, drawId: null, winnerAddress: null });
+
+  // GET /prize: public, only { published, drawId, winnerAddress }.
+  const prizeStatus = async (request) => {
+    try {
+      if (await prizeReadLimited(request)) return rateLimited();
+      return json(200, publicPrize(await store.getPrize()));
+    } catch {
+      event("error", { code: "prize_status" });
+      return json(500, { error: "internal" });
+    }
+  };
+
+  // POST /prize/claim { name, contact, signature }: signature = EIP-191 over prizeClaimMessage(drawId, winnerAddress).
+  // Stored once per (draw, winner) with a conditional put; everything else is refused without detail about the body.
+  const prizeClaimRoute = async (request) => {
+    try {
+      const raw = readBody(request);
+      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) return json(413, { error: "too_large" });
+      if (await prizeClaimLimited(request)) return rateLimited();
+      const claim = prize.parseClaim(parseBody(raw));
+      if (!claim) return json(400, { error: "bad_request" });
+      const current = await store.getPrize();
+      if (!current) return json(404, { error: "not_published" });
+      if (!prize.isWinnerSignature(current, claim)) {
+        event("prize_claim_rejected", { drawId: current.drawId, reason: "signer" });
+        return json(403, { error: "not_winner" });
+      }
+      const claimedAt = Math.floor(now() / 1000);
+      const stored = await store.putPrizeClaim({ drawId: current.drawId, address: current.winnerAddress, ...claim, claimedAt }, claimedAt + prize.CLAIM_TTL_SECONDS);
+      if (!stored) {
+        event("prize_claim_rejected", { drawId: current.drawId, reason: "duplicate" });
+        return json(409, { error: "already_claimed" });
+      }
+      event("prize_claimed", { drawId: current.drawId });
+      return json(200, { status: "claimed", claimedAt });
+    } catch {
+      event("error", { code: "prize_claim" });
+      return json(500, { error: "internal" });
+    }
+  };
+
+  // POST /admin/prize { winnerAddress, drawId } publishes (or replaces) the winner; { clear: true } unpublishes.
+  const adminPrizeSet = async (request) => {
+    try {
+      const raw = readBody(request);
+      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) return json(413, { error: "too_large" });
+      const body = parseBody(raw);
+      const auth = await adminAuth(request, headerValue(request, "x-admin-password") ?? body.password);
+      if (auth.denied) return auth.denied;
+      const updatedAt = Math.floor(now() / 1000);
+      if (body.clear === true) {
+        await store.clearPrize(updatedAt);
+        event("admin_prize_cleared", adminField(auth));
+        return json(200, publicPrize(null));
+      }
+      const next = prize.parsePrize(body);
+      if (!next) return json(400, { error: "bad_request" });
+      await store.setPrize(next, updatedAt);
+      event("admin_prize_set", { drawId: next.drawId, ...adminField(auth) });
+      return json(200, publicPrize(next));
+    } catch {
+      event("error", { code: "admin_prize" });
+      return json(500, { error: "internal" });
+    }
+  };
+
+  // GET /admin/prize/claim[?drawId=&address=]: the stored claim for the published draw and winner, or for the draw and address
+  // asked for (so a claim stays readable after the winner was cleared or replaced). { claim: null } when there is none.
+  const adminPrizeClaim = async (request) => {
+    try {
+      const auth = await adminAuth(request, headerValue(request, "x-admin-password"));
+      if (auth.denied) return auth.denied;
+      const query = queryOf(request);
+      let target = null;
+      if (query.drawId !== undefined || query.address !== undefined) {
+        target = prize.parsePrize({ drawId: query.drawId, winnerAddress: query.address });
+        if (!target) return json(400, { error: "bad_request" });
+      }
+      const current = await store.getPrize();
+      const lookup = target || current;
+      const stored = lookup ? await store.getPrizeClaim(lookup.drawId, lookup.winnerAddress) : null;
+      return json(200, {
+        ...publicPrize(current),
+        claim: stored ? { drawId: stored.drawId, address: stored.address, name: stored.name, contact: stored.contact, claimedAt: stored.claimedAt } : null,
+      });
+    } catch {
+      event("error", { code: "admin_prize_claim" });
+      return json(500, { error: "internal" });
+    }
+  };
+
   // ---- seller bots (admin only): see sellerJob.js and sellerConfig.js. 404 until the seller stack part is deployed. ----
   const MAX_SELLER_BODY_BYTES = 300_000; // up to 10 bots x 20 items x (2000 B payload + 1200 B description)
   const sellerBotIds = () => (config.sellerBotAddresses || []).map((_, index) => `bot-${index + 1}`);
@@ -958,6 +1055,10 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
         return sellerDeployed() && known ? json(405, { error: "method_not_allowed" }) : json(404, { error: "not_found" });
       }
       if (path === "/admin/messages") return method === "GET" ? await adminListMessages(request) : method === "POST" ? await adminSendMessage(request) : json(405, { error: "method_not_allowed" });
+      if (path === "/prize") return await methodOnly("GET", prizeStatus);
+      if (path === "/prize/claim") return await methodOnly("POST", prizeClaimRoute);
+      if (path === "/admin/prize") return await methodOnly("POST", adminPrizeSet);
+      if (path === "/admin/prize/claim") return await methodOnly("GET", adminPrizeClaim);
       if (path !== "/claim") return json(404, { error: "not_found" });
       if (method !== "POST") return json(405, { error: "method_not_allowed" });
       return await claimFunds(request);

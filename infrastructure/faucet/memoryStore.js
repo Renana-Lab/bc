@@ -10,7 +10,9 @@ const createMemoryStore = () => {
   const sweeps = new Map(); // lowercase address -> sweep record (see sweep.js)
   const inboxes = new Map(); // pidHash -> { messages, acked, v } (see inbox.js)
   const broadcast = { record: null };
+  const prizeClaims = new Map(); // `${drawId}#${address}` -> claim
   return {
+    prizeClaims,
     pids,
     counters,
     shared,
@@ -173,6 +175,31 @@ const createMemoryStore = () => {
     async listInboxes() {
       await tick();
       return [...inboxes.entries()].map(([pidHash, record]) => structuredClone({ pidHash, ...record }));
+    },
+    // ---- prize draw ----
+    async getPrize() {
+      await tick();
+      return shared.prize ? { ...shared.prize } : null;
+    },
+    async setPrize({ winnerAddress, drawId }, updatedAt) {
+      await tick();
+      shared.prize = { winnerAddress, drawId, updatedAt };
+    },
+    async clearPrize() {
+      await tick();
+      shared.prize = null;
+    },
+    async getPrizeClaim(drawId, winnerAddress) {
+      await tick();
+      const claim = prizeClaims.get(`${drawId}#${String(winnerAddress).toLowerCase()}`);
+      return claim ? { ...claim } : null;
+    },
+    async putPrizeClaim(claim) {
+      await tick();
+      const key = `${claim.drawId}#${String(claim.address).toLowerCase()}`;
+      if (prizeClaims.has(key)) return false;
+      prizeClaims.set(key, { ...claim });
+      return true;
     },
     async hit(scope, windowId, expiresAt, by = 1) {
       await tick();

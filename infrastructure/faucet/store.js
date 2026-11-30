@@ -9,7 +9,9 @@
 //   config#maxPayouts   { value, updatedAt }         (admin-managed cap; falls back to FAUCET_MAX_PAYOUTS when missing)
 //   inbox#<sha256(pid)> { messages, acked, v, expiresAt }    (admin messages to one participant; see inbox.js)
 //   config#broadcast    { messages, v, expiresAt }           (admin message to everybody; see inbox.js)
-//   rl#<scope>#<window> { count, expiresAt }                     (RATE table; expires by TTL, ~11 minutes)
+//   config#prize        { winnerAddress, drawId, updatedAt }  (published prize draw; missing or no winner = not published)
+//   prize-claim#<drawId>#<address> { name, contact, signature, claimedAt, expiresAt }  (the winner's claim, written once)
+//   rl#<scope>#<window> { count, expiresAt }                   (RATE table; expires by TTL, ~11 minutes)
 // Every state change is a conditional write, so parallel requests cannot both win.
 // The same contract is implemented in memory by memoryStore.js for tests.
 const stateKey = (pidHash) => ({ pk: { S: `pid#${pidHash}` } });
@@ -53,7 +55,10 @@ const BROADCAST_KEY = { pk: { S: "config#broadcast" } };
 const parseList = (attribute) => { try { const list = JSON.parse(attribute?.S || "[]"); return Array.isArray(list) ? list : []; } catch { return []; } };
 const fromInboxItem = (item, pidHash) => (item ? { pidHash, messages: parseList(item.messages), acked: parseList(item.acked), v: Number(item.v?.N || 0) } : null);
 
-const isConditionFailure = (error) => error?.name === "ConditionalCheckFailedException";
+const PRIZE_KEY = { pk: { S: "config#prize" } };
+const prizeClaimKey = (drawId, address) => ({ pk: { S: `prize-claim#${drawId}#${String(address).toLowerCase()}` } });
+
+const isConditionFailure =(error) => error?.name === "ConditionalCheckFailedException";
 
 const createDynamoStore = ({ table, rateTable, client } = {}) => {
   // Lazily required: the Lambda nodejs20 runtime provides the SDK; tests inject `client` or use memoryStore.
@@ -382,6 +387,43 @@ const createDynamoStore = ({ table, rateTable, client } = {}) => {
         startKey = page.LastEvaluatedKey;
       } while (startKey && out.length < 2000);
       return out;
+    },
+    // ---- prize draw (see prize.js) ----
+    async getPrize() {
+      const item = (await send(new sdk.GetItemCommand({ TableName: table, Key: PRIZE_KEY, ConsistentRead: true }))).Item;
+      return item?.winnerAddress?.S && item?.drawId?.S ? { winnerAddress: item.winnerAddress.S, drawId: item.drawId.S, updatedAt: Number(item.updatedAt?.N || 0) } : null;
+    },
+    async setPrize({ winnerAddress, drawId }, updatedAt) {
+      await send(new sdk.PutItemCommand({
+        TableName: table,
+        Item: { ...PRIZE_KEY, winnerAddress: { S: winnerAddress }, drawId: { S: drawId }, updatedAt: { N: String(updatedAt) } },
+      }));
+    },
+    // Overwrites the item without a winner (PutItem: the faucet role has no DeleteItem permission).
+    async clearPrize(updatedAt) {
+      await send(new sdk.PutItemCommand({ TableName: table, Item: { ...PRIZE_KEY, updatedAt: { N: String(updatedAt) } } }));
+    },
+    async getPrizeClaim(drawId, winnerAddress) {
+      const item = (await send(new sdk.GetItemCommand({ TableName: table, Key: prizeClaimKey(drawId, winnerAddress), ConsistentRead: true }))).Item;
+      if (!item) return null;
+      return { drawId: item.drawId.S, address: item.address.S, name: item.name.S, contact: item.contact.S, signature: item.signature.S, claimedAt: Number(item.claimedAt.N) };
+    },
+    // Exactly once per (draw, winner): false when a claim is already stored.
+    async putPrizeClaim({ drawId, address, name, contact, signature, claimedAt }, expiresAt) {
+      try {
+        await send(new sdk.PutItemCommand({
+          TableName: table,
+          Item: {
+            ...prizeClaimKey(drawId, address), drawId: { S: drawId }, address: { S: address }, name: { S: name }, contact: { S: contact },
+            signature: { S: signature }, claimedAt: { N: String(claimedAt) }, expiresAt: { N: String(expiresAt) },
+          },
+          ConditionExpression: "attribute_not_exists(pk)",
+        }));
+        return true;
+      } catch (error) {
+        if (isConditionFailure(error)) return false;
+        throw error;
+      }
     },
     // Atomic counter per (scope, window); the item expires by TTL.
     async hit(scope, windowId, expiresAt, by = 1) {
