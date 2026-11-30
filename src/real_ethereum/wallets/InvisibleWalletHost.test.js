@@ -84,8 +84,8 @@ describe("participant", () => {
     const view = render(<WalletModePanel />);
     await waitFor(() => expect(claimCalls).toHaveLength(1));
     await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
-    // The only thing drawn is the collapsed "My study link" corner button (personal link + ownership proof).
-    expect(view.container.textContent).toBe("My study link");
+    // The only thing drawn is the collapsed "Prize proof" corner button (ownership proof file).
+    expect(view.container.textContent).toBe("Prize proof");
     expect(screen.queryByTestId("local-wallet-panel")).toBeNull();
     expect(screen.queryByTestId("admin-wallet-panel")).toBeNull();
     for (const text of [/wallet/i, /TEST/, /gas/i, /staff/i, /backup/i, /request test funds/i, ADDRESS]) {
@@ -349,18 +349,17 @@ describe("shared link and ownership proof", () => {
     const second = render(<WalletModePanel />);
     await waitFor(() => expect(claimCalls).toHaveLength(2));
     await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
-    expect(second.container.textContent).toBe("My study link");
+    expect(second.container.textContent).toBe("Prize proof");
   });
 
-  test("Copy my personal link copies a link with the same pid", async () => {
-    const writeText = jest.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  test("the panel offers only the proof: no personal link, no claim that a link reopens the wallet", async () => {
     window.localStorage.setItem("data-market:ownership-proof-offered", ADDRESS);
     render(<WalletModePanel />);
     fireEvent.click(await screen.findByTestId("identity-open"));
-    fireEvent.click(screen.getByRole("button", { name: "Copy my personal link" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/?pid=${PID}`));
-    delete navigator.clipboard;
+    expect(screen.getByRole("button", { name: "Prove this wallet is mine" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /personal link/i })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/personal link|opens your wallet/i);
+    expect(document.body.textContent).not.toContain(PID);
   });
 });
 

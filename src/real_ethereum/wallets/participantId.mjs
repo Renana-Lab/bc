@@ -160,11 +160,3 @@ export const ensureParticipantIdInUrl = ({ win = globalThis.window, storage, per
   return { pid, source };
 };
 
-// The link that reopens this identity (same pid, hence the same wallet) on another device or browser.
-export const buildPersonalLink = ({ origin, pid, experimentCode = "" }) => {
-  if (!pid) return "";
-  const url = new URL("/", origin);
-  url.searchParams.set("pid", pid);
-  if (experimentCode) url.searchParams.set("exp", experimentCode);
-  return url.toString();
-};

@@ -1,5 +1,5 @@
 import { webcrypto } from "crypto";
-import { buildPersonalLink, ensureParticipantIdInUrl, generateParticipantId, getParticipantContext, GENERATED_PID_LENGTH, isValidOpenParticipantId, isValidParticipantId, stripParticipantParams } from "./participantId.mjs";
+import { ensureParticipantIdInUrl, generateParticipantId, getParticipantContext, GENERATED_PID_LENGTH, isValidOpenParticipantId, isValidParticipantId, stripParticipantParams } from "./participantId.mjs";
 
 const memoryStorage = () => {
   const store = new Map();
@@ -65,7 +65,7 @@ describe("ensureParticipantIdInUrl (shared link)", () => {
     expect(urlPid()).toBe(first);
   });
 
-  test("reuses the last pid of an earlier personal link (same wallet) before generating", () => {
+  test("reuses the last pid of an earlier lab-issued ?pid= link (same wallet) before generating", () => {
     const persistentStorage = memoryStorage();
     getParticipantContext({ search: `?pid=${PROLIFIC}`, storage: memoryStorage(), persistentStorage });
     goTo("/");
@@ -107,13 +107,5 @@ describe("ensureParticipantIdInUrl (shared link)", () => {
     const { pid, source } = ensureParticipantIdInUrl({ win: window, storage: broken, persistentStorage: broken, cryptoImpl: webcrypto });
     expect(source).toBe("generated");
     expect(urlPid()).toBe(pid);
-  });
-});
-
-describe("buildPersonalLink", () => {
-  test("reopens the same pid (and experiment) at the site root", () => {
-    expect(buildPersonalLink({ origin: "https://lab.example", pid: "Abc123Def456Ghi789Jk" })).toBe("https://lab.example/?pid=Abc123Def456Ghi789Jk");
-    expect(buildPersonalLink({ origin: "https://lab.example", pid: "Abc123Def456Ghi789Jk", experimentCode: "Exp_1" })).toBe("https://lab.example/?pid=Abc123Def456Ghi789Jk&exp=Exp_1");
-    expect(buildPersonalLink({ origin: "https://lab.example", pid: "" })).toBe("");
   });
 });

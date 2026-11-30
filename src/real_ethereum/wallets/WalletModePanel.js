@@ -37,7 +37,7 @@ function readParticipant() {
   let persistentStorage;
   try { persistentStorage = window.localStorage; } catch { persistentStorage = undefined; }
   // Shared link without ?pid=: give this browser its own random id (or reuse the one it has) via the address bar,
-  // so the flow below runs exactly as for a personal link. An explicit ?pid= always wins.
+  // so the flow below runs exactly as for a lab-issued ?pid= link. An explicit ?pid= always wins.
   if (getWalletScopeOverride() !== "admin" && !ADMIN_PATH.test(window.location.pathname)) {
     ensureParticipantIdInUrl({ win: window, storage, persistentStorage });
   }
@@ -356,7 +356,7 @@ const InvisibleWalletHost = () => {
           strictPid={strictPid} openPid={openPid} isAdmin={isAdmin} />
       ) : null}
       {!adminSlot && !isAdmin && address && !needsMigration ? (
-        <ParticipantIdentityPanel wallet={wallet} address={address} pid={openPid || strictPid}
+        <ParticipantIdentityPanel wallet={wallet} address={address}
           experimentCode={experimentCode} offerProof={justClaimed} />
       ) : null}
       {needsMigration ? <MigrationUnlock wallet={wallet} onDone={() => setNeedsMigration(false)} /> : null}
