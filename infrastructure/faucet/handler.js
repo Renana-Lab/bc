@@ -118,7 +118,12 @@ const loadConfig = (env = process.env) => {
   };
 };
 
-const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret, chain, config, sellerStore = null, now = () => Date.now(), log = console.log }) => {
+// Public routes the read-only function serves (see README "Read-only function"). They never sign, never touch the faucet key and
+// write nothing except the rate-limit counters (RATE table). Everything else answers 404 there.
+const READ_ONLY_ROUTES = Object.freeze({ "/status": "GET", "/sweep/config": "GET", "/prize": "GET", "/inbox": "GET" });
+
+// readOnly: serve READ_ONLY_ROUTES only (the read-only Lambda; it is given no key and no admin secret).
+const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret, chain, config, sellerStore = null, now = () => Date.now(), log = console.log, readOnly = false }) => {
   if (!SAPPHIRE_CHAIN_IDS.has(config.chainId)) throw new Error("Unsupported chain id");
   const openMode = config.pidMode === "open";
   // prolific and open both accept ids that are not pre-inserted: the first claim inserts the hash and takes a payout slot.
@@ -1033,6 +1038,10 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
     try {
       const method = request.requestContext?.http?.method || "POST";
       const path = String(request.rawPath || request.requestContext?.http?.path || "/claim").replace(/\/+$/, "") || "/claim";
+      if (readOnly) {
+        if (!Object.prototype.hasOwnProperty.call(READ_ONLY_ROUTES, path)) return json(404, { error: "not_found" });
+        if (method !== READ_ONLY_ROUTES[path]) return json(405, { error: "method_not_allowed" });
+      }
       if (path === "/status") return method === "GET" ? await status(request) : json(405, { error: "method_not_allowed" });
       if (path === "/admin/state") return method === "POST" ? await adminState(request) : json(405, { error: "method_not_allowed" });
       if (path === "/admin/status") return method === "GET" ? await adminStatus(request) : json(405, { error: "method_not_allowed" });
@@ -1103,7 +1112,10 @@ const handler = async (request) => {
       return secretPromise;
     };
     const getPrivateKey = async () => (await readSecret()).privateKey;
-    const getRateSalt = async () => (await readSecret()).rateLimitSalt;
+    // The rate-limit salt comes from its own generated secret (shared with the read-only function, so both compute the
+    // same caller keys); a stack deployed before it existed falls back to the salt stored next to the key.
+    const sharedSalt = rateSaltReader(secrets, GetSecretValueCommand);
+    const getRateSalt = async () => (process.env.RATE_SALT_SECRET_ID ? sharedSalt() : (await readSecret()).rateLimitSalt);
     // Admin password hash (scrypt + salt) lives in its own secret; the password itself is never stored.
     // Not cached here: createFaucetHandler caches the record for adminSecretTtlMs (default 60 s), then reads it again.
     const getAdminSecret = async () => {
@@ -1117,6 +1129,37 @@ const handler = async (request) => {
     });
   }
   return cachedHandler(request);
+};
+
+// Reads RATE_SALT_SECRET_ID (a plain generated string). null when unset or unreadable (callers then fall back).
+function rateSaltReader(secrets, GetSecretValueCommand) {
+  let promise = null;
+  return () => {
+    if (!process.env.RATE_SALT_SECRET_ID) return Promise.resolve(null);
+    if (!promise) {
+      promise = secrets.send(new GetSecretValueCommand({ SecretId: process.env.RATE_SALT_SECRET_ID })).then((result) => String(result.SecretString || "").trim() || null);
+      promise.catch(() => { promise = null; });
+    }
+    return promise.catch(() => null);
+  };
+}
+
+// Read-only entry point (FaucetReadFunction): the public GETs in READ_ONLY_ROUTES, without the reserved concurrency of 1.
+// It has no access to the faucet key or the admin secret (its role cannot read them, and nothing here asks); its only
+// secret is the shared rate-limit salt. Rate limits and CORS are the same as on the signing function.
+let cachedReadHandler = null;
+const readHandler = async (request) => {
+  if (!cachedReadHandler) {
+    const config = loadConfig({ ...process.env, FACTORY_ADDRESS: "" }); // no admin routes here, so no wallet auth
+    const { createDynamoStore } = require("./store");
+    const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
+    const getRateSalt = rateSaltReader(new SecretsManagerClient({}), GetSecretValueCommand);
+    cachedReadHandler = createFaucetHandler({
+      store: createDynamoStore({ table: process.env.FAUCET_TABLE, rateTable: process.env.RATE_TABLE }), chain: {}, config, readOnly: true,
+      getRateSalt, getPrivateKey: async () => { throw new Error("read-only"); }, getAdminSecret: async () => null,
+    });
+  }
+  return cachedReadHandler(request);
 };
 
 // Scheduled job entry point (EventBridge, every 5 minutes): broadcasts due sweep transactions. No secrets needed.
@@ -1134,4 +1177,4 @@ const sweepJob = async () => {
   return result;
 };
 
-module.exports = { sweepJob, createFaucetHandler, createEthersChain, handler, loadConfig, scrub, sha256, PID_PATTERN, PROLIFIC_PID_PATTERN, OPEN_PID_PATTERN, normalizeIp };
+module.exports = { READ_ONLY_ROUTES, readHandler, sweepJob, createFaucetHandler, createEthersChain, handler, loadConfig, scrub, sha256, PID_PATTERN, PROLIFIC_PID_PATTERN, OPEN_PID_PATTERN, normalizeIp };

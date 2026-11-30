@@ -1,4 +1,5 @@
 import { adminAuthFailure, adminAuthHeaders } from "./adminAuthHeaders.mjs";
+import { fetchWithRetry } from "./faucetFetch.mjs";
 
 // Browser client for the faucet's seller-bot admin routes (/admin/seller-bots*). Credentials always go in headers
 // (wallet proof, or the password as the break-glass fallback), never in a URL. Payloads are write-only: the server returns
@@ -27,8 +28,9 @@ const request = async ({ faucetUrl, path, method, password, proof, payload, fetc
 
 // Public probe, no credentials (so it never counts as a failed admin login): true when seller bots are deployed on the
 // faucet, false when they are not. A 404 is an older faucet without the route, which has no seller bots either.
-export const probeSellerBotsDeployed = async ({ faucetUrl, fetchImpl = defaultFetch }) => {
-  const response = await fetchImpl(`${baseUrl(faucetUrl)}/seller-bots/deployed`, { method: "GET" });
+// 429 (the signing Lambda's concurrency limit) and network errors are retried with backoff first.
+export const probeSellerBotsDeployed = async ({ faucetUrl, fetchImpl = defaultFetch, retry }) => {
+  const response = await fetchWithRetry(fetchImpl, `${baseUrl(faucetUrl)}/seller-bots/deployed`, { method: "GET" }, retry);
   if (response.status === 404) return false;
   if (response.status !== 200) throw fail("failed", "The seller bot probe failed.");
   return (await readJson(response)).deployed === true;

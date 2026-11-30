@@ -69,6 +69,7 @@ The deploy script requires `--env test` and refuses the production domain in `--
    | `REACT_APP_FACTORY_ADDRESS` | factory address from step 3 |
    | `REACT_APP_WALLET_MODE` | `local` |
    | `REACT_APP_FAUCET_URL` | printed by step 5 |
+   | `REACT_APP_FAUCET_READ_URL` | printed by step 5 (read-only function; without it the page-load GETs go to the signing function) |
    | `REACT_APP_MARKET_ENV` | `testing` (labels the market "Development") |
 
    No keys in Amplify. Enable the build for the branch.

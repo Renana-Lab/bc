@@ -1,5 +1,6 @@
 import { sweepMessage } from "./autoSweep.mjs";
 import { adminAuthFailure, adminAuthHeaders } from "./adminAuthHeaders.mjs";
+import { faucetReadUrl } from "./faucetFetch.mjs";
 
 // Browser client for the faucet's message endpoints (admin -> participant). Participant calls are signed with the
 // wallet (EIP-191, same scheme as the auto-return heartbeat, actions "inbox" and "ack") and never throw: a failure is
@@ -11,13 +12,14 @@ const defaultFetch = (...args) => fetch(...args);
 export const MAX_MESSAGE_CHARS = 1000;
 
 // GET /inbox -> { ok, messages: [{ id, body, createdAt }], serverTime }. The signature travels in the query string
-// (good for 5 minutes), so the request stays a simple cross-origin GET.
+// (good for 5 minutes), so the request stays a simple cross-origin GET. Read-only, so it goes to the read URL when there is one.
+// Not retried here: a failed poll is simply tried again at the next one (30 s).
 export const fetchInbox = async ({ faucetUrl, address, pidHash, signMessage, now = () => Date.now(), fetchImpl = defaultFetch }) => {
   try {
     const ts = now();
     const sig = await signMessage(sweepMessage("inbox", address, pidHash, ts));
     const query = new URLSearchParams({ pidHash, address, ts: String(ts), sig });
-    const response = await fetchImpl(`${baseUrl(faucetUrl)}/inbox?${query}`, { method: "GET" });
+    const response = await fetchImpl(`${faucetReadUrl(faucetUrl)}/inbox?${query}`, { method: "GET" });
     const body = await readJson(response);
     if (!response.ok || !Array.isArray(body.messages)) return { ok: false, messages: [], serverTime: null };
     const messages = body.messages

@@ -83,6 +83,17 @@
         }
       }
     },
+    "RateSaltSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "Description": "Faucet rate-limit salt (not a key)",
+        "GenerateSecretString": {
+          "PasswordLength": 64,
+          "ExcludePunctuation": true,
+          "IncludeSpace": false
+        }
+      }
+    },
     "FaucetRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
@@ -141,6 +152,13 @@
                   "Effect": "Allow",
                   "Action": "secretsmanager:GetSecretValue",
                   "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:test-bc-faucet/admin-AbCdEf"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "RateSaltSecret"
+                  }
                 }
               ]
             }
@@ -171,8 +189,9 @@
               "Ref": "RateTable"
             },
             "RATE_TTL_GRACE_SECONDS": "60",
-            "FAUCET_SECRET_ID": "arn:aws:secretsmanager:us-east-1:123456789012:secret:test-bc-faucet/key-AbCdEf",
-            "RPC_URL": "https://testnet.sapphire.oasis.io",
+            "RATE_SALT_SECRET_ID": {
+              "Ref": "RateSaltSecret"
+            },
             "CHAIN_ID": "23295",
             "FAUCET_AMOUNT_WEI": "100000000000000000",
             "RATE_LIMIT_PER_WINDOW": "20",
@@ -180,6 +199,12 @@
             "RATE_WINDOW_SECONDS": "600",
             "FAUCET_PID_MODE": "prolific",
             "FAUCET_MAX_PAYOUTS": "50",
+            "SWEEP_ADDRESS": "0x0000000000000000000000000000000000000001",
+            "SWEEP_IDLE_MINUTES": "30",
+            "SWEEP_RATE_LIMIT_PER_WINDOW": "600",
+            "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW": "6000",
+            "FAUCET_SECRET_ID": "arn:aws:secretsmanager:us-east-1:123456789012:secret:test-bc-faucet/key-AbCdEf",
+            "RPC_URL": "https://testnet.sapphire.oasis.io",
             "FAUCET_REQUIRED_STUDY_ID": "",
             "FAUCET_EXPERIMENT_CODE": {
               "Ref": "ExperimentCode"
@@ -198,11 +223,7 @@
             },
             "ADMIN_RATE_LIMIT_PER_WINDOW": "5",
             "ADMIN_GLOBAL_RATE_LIMIT_PER_WINDOW": "300",
-            "ADMIN_SECRET_TTL_SECONDS": "60",
-            "SWEEP_ADDRESS": "0x0000000000000000000000000000000000000001",
-            "SWEEP_IDLE_MINUTES": "30",
-            "SWEEP_RATE_LIMIT_PER_WINDOW": "600",
-            "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW": "6000"
+            "ADMIN_SECRET_TTL_SECONDS": "60"
           }
         },
         "Code": "/tmp/f"
@@ -264,6 +285,165 @@
         "Action": "lambda:InvokeFunction",
         "FunctionName": {
           "Ref": "FaucetFunction"
+        },
+        "Principal": "*",
+        "InvokedViaFunctionUrl": true
+      }
+    },
+    "FaucetReadRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        ],
+        "Policies": [
+          {
+            "PolicyName": "inline",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "dynamodb:GetItem",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "FaucetTable",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "dynamodb:UpdateItem",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "RateTable",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "RateSaltSecret"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "FaucetReadFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Runtime": "nodejs20.x",
+        "Handler": "index.readHandler",
+        "Role": {
+          "Fn::GetAtt": [
+            "FaucetReadRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 10,
+        "MemorySize": 256,
+        "Environment": {
+          "Variables": {
+            "FAUCET_TABLE": {
+              "Ref": "FaucetTable"
+            },
+            "RATE_TABLE": {
+              "Ref": "RateTable"
+            },
+            "RATE_TTL_GRACE_SECONDS": "60",
+            "RATE_SALT_SECRET_ID": {
+              "Ref": "RateSaltSecret"
+            },
+            "CHAIN_ID": "23295",
+            "FAUCET_AMOUNT_WEI": "100000000000000000",
+            "RATE_LIMIT_PER_WINDOW": "20",
+            "GLOBAL_RATE_LIMIT_PER_WINDOW": "600",
+            "RATE_WINDOW_SECONDS": "600",
+            "FAUCET_PID_MODE": "prolific",
+            "FAUCET_MAX_PAYOUTS": "50",
+            "SWEEP_ADDRESS": "0x0000000000000000000000000000000000000001",
+            "SWEEP_IDLE_MINUTES": "30",
+            "SWEEP_RATE_LIMIT_PER_WINDOW": "600",
+            "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW": "6000"
+          }
+        },
+        "Code": "/tmp/f"
+      }
+    },
+    "FaucetReadLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${FaucetReadFunction}"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "FaucetReadUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "TargetFunctionArn": {
+          "Fn::GetAtt": [
+            "FaucetReadFunction",
+            "Arn"
+          ]
+        },
+        "AuthType": "NONE",
+        "InvokeMode": "BUFFERED",
+        "Cors": {
+          "AllowOrigins": {
+            "Ref": "AllowedOrigins"
+          },
+          "AllowMethods": [
+            "GET",
+            "POST"
+          ],
+          "AllowHeaders": [
+            "content-type",
+            "x-admin-password",
+            "x-admin-proof"
+          ],
+          "MaxAge": 86400
+        }
+      }
+    },
+    "FaucetReadUrlPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunctionUrl",
+        "FunctionName": {
+          "Ref": "FaucetReadFunction"
+        },
+        "Principal": "*",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "FaucetReadInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "FaucetReadFunction"
         },
         "Principal": "*",
         "InvokedViaFunctionUrl": true
@@ -545,6 +725,15 @@
       "Value": {
         "Fn::GetAtt": [
           "FaucetUrl",
+          "FunctionUrl"
+        ]
+      }
+    },
+    "FaucetReadApiUrl": {
+      "Description": "Set as REACT_APP_FAUCET_READ_URL in AWS Amplify (public read-only GETs: /status, /sweep/config, /prize, /inbox)",
+      "Value": {
+        "Fn::GetAtt": [
+          "FaucetReadUrl",
           "FunctionUrl"
         ]
       }

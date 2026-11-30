@@ -50,6 +50,7 @@ const useFaucet = ({ claim = reply(200, { status: "paid" }) } = {}) => {
   claimCalls = [];
   global.fetch = jest.fn(async (url, init) => {
     if (url.endsWith("/status")) return reply(200, { open: true, updatedAt: null, pidMode: "prolific" });
+    if (init?.method === "GET") return reply(404, { error: "not_found" }); // /sweep/config, /prize: not deployed here
     claimCalls.push(JSON.parse(init.body));
     return claim;
   });
@@ -120,6 +121,7 @@ describe("participant", () => {
     let release;
     global.fetch = jest.fn(async (url, init) => {
       if (url.endsWith("/status")) return reply(200, { open: true, updatedAt: null, pidMode: "prolific" });
+      if (init?.method === "GET") return reply(404, { error: "not_found" });
       claimCalls.push(JSON.parse(init.body));
       await new Promise((resolve) => { release = resolve; });
       return reply(200, { status: "paid" });

@@ -2,7 +2,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { verifyMessage, Wallet } from "ethers";
 import PrizeBanner from "./PrizeBanner";
-import { fetchPrize, prizeClaimMessage, submitPrizeClaim } from "./prizeClient.mjs";
+import { fetchPrize, PRIZE_UNKNOWN, prizeClaimMessage, submitPrizeClaim } from "./prizeClient.mjs";
 import { createOwnershipProof } from "./ownershipProof.mjs";
 
 const FAUCET = "https://faucet.example";
@@ -36,11 +36,25 @@ const uploadProof = (proof) => {
 beforeEach(() => window.localStorage.clear());
 
 describe("prize client", () => {
-  test("an old faucet (404), a network error or a malformed answer count as not published", async () => {
+  const instant = { sleep: async () => {} };
+  test("an old faucet (404) or a malformed answer count as not published", async () => {
     expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(404, { error: "not_found" }) })).published).toBe(false);
-    expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => { throw new TypeError("Failed to fetch"); } })).published).toBe(false);
     expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(200, { published: true, drawId: "d", winnerAddress: "0x12" }) })).published).toBe(false);
     expect(await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(200, published) })).toEqual(published);
+  });
+  test("429 (Lambda concurrency limit), network errors and 5xx are unknown, never 'not published'", async () => {
+    const throttled = jest.fn(async () => reply(429, null));
+    expect(await fetchPrize({ faucetUrl: FAUCET, fetchImpl: throttled, retry: instant })).toEqual(PRIZE_UNKNOWN);
+    expect(throttled).toHaveBeenCalledTimes(5);
+    expect(await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => { throw new TypeError("Failed to fetch"); }, retry: instant })).toEqual(PRIZE_UNKNOWN);
+    expect(await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(500, { error: "internal" }), retry: instant })).toEqual(PRIZE_UNKNOWN);
+  });
+  test("429 then 200: retried with backoff and the published draw is returned", async () => {
+    const answers = [reply(429, null), reply(429, null), reply(200, published)];
+    const delays = [];
+    const result = await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => answers.shift(), retry: { sleep: async (ms) => { delays.push(ms); }, random: () => 0 } });
+    expect(result).toEqual(published);
+    expect(delays).toEqual([750, 2250]);
   });
   test("a claim signed by the wrong wallet is refused with a readable message", async () => {
     const { fetchImpl } = makeFetch();
@@ -50,6 +64,24 @@ describe("prize client", () => {
 });
 
 describe("participant prize banner", () => {
+  test("a throttled page load (429, then 200) still shows the result, never 'not published'", async () => {
+    const answers = [reply(429, null), reply(429, null), reply(200, published)];
+    const fetchImpl = jest.fn(async () => answers.shift());
+    render(<PrizeBanner wallet={other} address={other.address} faucetUrl={FAUCET} fetchImpl={fetchImpl} retry={{ sleep: async () => {} }} />);
+    expect(await screen.findByText(/you did not win this time/)).toBeTruthy();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  test("still unknown after the retries: shows nothing, then checks again later", async () => {
+    let throttle = true;
+    const fetchImpl = jest.fn(async () => (throttle ? reply(429, null) : reply(200, published)));
+    render(<PrizeBanner wallet={winner} address={winner.address} faucetUrl={FAUCET} fetchImpl={fetchImpl} retry={{ sleep: async () => {} }} recheckMs={20} />);
+    await waitFor(() => expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(5));
+    expect(screen.queryByTestId("prize-banner")).toBeNull();
+    throttle = false;
+    expect(await screen.findByText("You won!")).toBeTruthy();
+  });
+
   test("draws nothing while the draw is not published (including a 404 from an older faucet)", async () => {
     const { fetchImpl } = makeFetch({ prizeStatus: 404 });
     renderBanner(winner, fetchImpl);

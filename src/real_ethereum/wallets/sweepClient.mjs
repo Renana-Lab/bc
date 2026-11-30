@@ -1,5 +1,6 @@
 import { sha256, toUtf8Bytes } from "ethers";
 import { adminAuthFailure, adminAuthHeaders, adminBodyAuth } from "./adminAuthHeaders.mjs";
+import { faucetReadUrl, fetchWithRetry } from "./faucetFetch.mjs";
 
 // Browser client for the faucet's auto-return endpoints (/sweep/*). Every failure is silent: the participant is
 // never told, and nothing here logs the participant id or a transaction.
@@ -16,10 +17,10 @@ export const pidHashFor = ({ strictPid, openPid, pidMode }) => {
   return text ? sha256(toUtf8Bytes(text)).slice(2) : "";
 };
 
-// GET /sweep/config -> { sweepAddress, chainId, pidMode } or null.
-export const fetchSweepConfig = async ({ faucetUrl, fetchImpl = defaultFetch }) => {
+// GET /sweep/config -> { sweepAddress, chainId, pidMode } or null (unknown). 429 and network errors are retried first.
+export const fetchSweepConfig = async ({ faucetUrl, fetchImpl = defaultFetch, retry }) => {
   try {
-    const response = await fetchImpl(`${baseUrl(faucetUrl)}/sweep/config`, { method: "GET" });
+    const response = await fetchWithRetry(fetchImpl, `${faucetReadUrl(faucetUrl)}/sweep/config`, { method: "GET" }, retry);
     const body = await readJson(response);
     return response.ok && typeof body.chainId === "number" ? body : null;
   } catch {

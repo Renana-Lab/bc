@@ -80,6 +80,31 @@ test("globalRateLimit is wired into GLOBAL_RATE_LIMIT_PER_WINDOW (default 600) n
   assert.equal(raised.GLOBAL_RATE_LIMIT_PER_WINDOW, "3000");
 });
 
+test("read-only function: public GETs only, no reserved concurrency, no key or admin secret, same limits and CORS", () => {
+  const { FaucetReadFunction, FaucetReadUrl, FaucetFunction, FaucetUrl, RateSaltSecret } = template.Resources;
+  assert.equal(FaucetReadFunction.Properties.Handler, "index.readHandler");
+  assert.equal(FaucetReadFunction.Properties.Code, FaucetFunction.Properties.Code, "same bundle as the signing function");
+  assert.equal(FaucetReadFunction.Properties.ReservedConcurrentExecutions, undefined, "not limited to one at a time");
+  assert.equal(FaucetFunction.Properties.ReservedConcurrentExecutions, 1, "the signing function keeps its limit of 1");
+  const readEnv = FaucetReadFunction.Properties.Environment.Variables;
+  const signEnv = FaucetFunction.Properties.Environment.Variables;
+  for (const name of ["FAUCET_SECRET_ID", "FAUCET_ADMIN_SECRET_ID", "RPC_URL", "FACTORY_ADDRESS", "FAUCET_EXPERIMENT_CODE"]) assert.equal(readEnv[name], undefined, `${name} is not given to the read-only function`);
+  for (const [name, value] of Object.entries(readEnv)) assert.deepEqual(signEnv[name], value, `${name} matches the signing function`);
+  for (const name of ["RATE_LIMIT_PER_WINDOW", "GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_WINDOW_SECONDS", "SWEEP_RATE_LIMIT_PER_WINDOW", "SWEEP_GLOBAL_RATE_LIMIT_PER_WINDOW", "RATE_SALT_SECRET_ID", "RATE_TABLE"]) assert.ok(name in readEnv, name);
+  assert.deepEqual(FaucetReadUrl.Properties.Cors, FaucetUrl.Properties.Cors, "identical CORS");
+  assert.equal(FaucetReadUrl.Properties.AuthType, "NONE");
+  assert.equal(RateSaltSecret.Type, "AWS::SecretsManager::Secret");
+  assert.equal(RateSaltSecret.Properties.SecretString, undefined, "the salt is generated, never a literal");
+  const read = statements("FaucetReadRole");
+  assert.deepEqual(read.map((x) => [x.Action, JSON.stringify(x.Resource)]), [
+    ["dynamodb:GetItem", JSON.stringify({ "Fn::GetAtt": ["FaucetTable", "Arn"] })],
+    ["dynamodb:UpdateItem", JSON.stringify({ "Fn::GetAtt": ["RateTable", "Arn"] })],
+    ["secretsmanager:GetSecretValue", JSON.stringify({ Ref: "RateSaltSecret" })],
+  ]);
+  assert.equal(JSON.stringify(read).includes(ARN), false, "cannot read the faucet key");
+  assert.deepEqual(template.Outputs.FaucetReadApiUrl.Value, { "Fn::GetAtt": ["FaucetReadUrl", "FunctionUrl"] });
+});
+
 test("network, alarm and exposure settings", () => {
   const env = template.Resources.FaucetFunction.Properties.Environment.Variables;
   assert.equal(env.CHAIN_ID, "23295");
@@ -137,7 +162,7 @@ test("prolific, cap, study and admin-secret settings are wired through; no secre
   assert.equal(t.Parameters.ExperimentCode.NoEcho, true);
   assert.equal(t.Parameters.ExperimentCode.Default, "");
   const secrets = t.Resources.FaucetRole.Properties.Policies[0].PolicyDocument.Statement.filter((x) => x.Action === "secretsmanager:GetSecretValue").map((x) => x.Resource);
-  assert.deepEqual(secrets.sort(), [ADMIN_ARN, ARN].sort(), "read access to exactly the key secret and the admin hash secret");
+  assert.deepEqual(secrets.map((x) => JSON.stringify(x)).sort(), [ADMIN_ARN, ARN, { Ref: "RateSaltSecret" }].map((x) => JSON.stringify(x)).sort(), "read access to exactly the key secret, the admin hash secret and the rate-limit salt");
   // Defaults: allowlist mode, no cap.
   const defaults = template.Resources.FaucetFunction.Properties.Environment.Variables;
   assert.equal(defaults.FAUCET_PID_MODE, "allowlist");

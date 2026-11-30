@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { fetchPrize, isPrizeWinner, MAX_CONTACT_CHARS, MAX_NAME_CHARS, submitPrizeClaim } from "./prizeClient.mjs";
+import { jitteredDelay } from "./faucetFetch.mjs";
 import { verifyOwnershipProof } from "./ownershipProof.mjs";
 
-// Prize-draw result for the participant. Reads GET /prize once on load; nothing is drawn while the draw is not published
-// (including an older faucet that answers 404, or an unreachable one).
+// Prize-draw result for the participant. Reads GET /prize on load; nothing is drawn while the draw is not published
+// (including an older faucet that answers 404). A throttled (429) or unreachable faucet is "unknown", never "not published":
+// fetchPrize retries it with backoff, and if it is still unknown this asks again every PRIZE_RECHECK_MS (a few times).
 //  * This browser's embedded wallet is the winner: "You won!" and a short form. Sending it signs the fixed claim message
 //    silently with the embedded wallet and posts the claim; then "Thanks, we will contact you".
 //  * Otherwise: "you did not win this time". A saved proof file (from "Prove this wallet is mine", for example made in another
@@ -11,6 +13,8 @@ import { verifyOwnershipProof } from "./ownershipProof.mjs";
 //    file is a bearer proof, so it never submits a claim.
 // Dismissing hides the banner for this draw (a winner's unsent form only until the page is reloaded).
 
+export const PRIZE_RECHECK_MS = 60_000;
+export const PRIZE_RECHECKS = 5;
 const DISMISSED_KEY = "data-market:prize-dismissed";
 const CLAIMED_KEY = "data-market:prize-claimed";
 const marker = (prize, address) => `${prize.drawId}:${String(address).toLowerCase()}`;
@@ -76,7 +80,7 @@ const ProofFileCheck =({ prize }) => {
   );
 };
 
-const PrizeBanner = ({ wallet, address, faucetUrl, fetchImpl }) => {
+const PrizeBanner = ({ wallet, address, faucetUrl, fetchImpl, retry, recheckMs = PRIZE_RECHECK_MS, random = Math.random }) => {
   const [prize, setPrize] = useState(null);
   const [dismissed, setDismissed] = useState(false);
   const [name, setName] = useState("");
@@ -86,9 +90,23 @@ const PrizeBanner = ({ wallet, address, faucetUrl, fetchImpl }) => {
 
   useEffect(() => {
     let cancelled = false;
-    fetchPrize({ faucetUrl, ...(fetchImpl ? { fetchImpl } : {}) }).then((next) => { if (!cancelled) setPrize(next); });
-    return () => { cancelled = true; };
-  }, [faucetUrl, fetchImpl]);
+    let timer = null;
+    let rechecks = 0;
+    const check = async () => {
+      const next = await fetchPrize({ faucetUrl, ...(fetchImpl ? { fetchImpl } : {}), ...(retry ? { retry } : {}) });
+      if (cancelled) return;
+      if (next.published === null) { // unknown: keep showing nothing, ask again later
+        if (rechecks < PRIZE_RECHECKS) {
+          rechecks += 1;
+          timer = setTimeout(check, jitteredDelay(recheckMs, random));
+        }
+        return;
+      }
+      setPrize(next);
+    };
+    check();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [faucetUrl, fetchImpl, retry, recheckMs, random]);
 
   if (!prize?.published || !address || dismissed) return null;
   const key = marker(prize, address);
