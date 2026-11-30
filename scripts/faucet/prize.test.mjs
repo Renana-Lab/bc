@@ -27,8 +27,8 @@ const setup = async ({ config = {} } = {}) => {
     store, chain: {}, config: { ...CONFIG, ...config }, getPrivateKey: async () => Wallet.createRandom().privateKey, getRateSalt: async () => "salt",
     getAdminSecret: async () => record, now: () => clock.ms, log: (line) => logs.push(line),
   });
-  const send = (path, method, { body, headers, ip = "198.51.100.9" } = {}) => handler({
-    rawPath: path, body: body === undefined ? undefined : JSON.stringify(body), headers, requestContext: { http: { method, sourceIp: ip } },
+  const send = (path, method, { body, headers, query, ip = "198.51.100.9" } = {}) => handler({
+    rawPath: path, body: body === undefined ? undefined : JSON.stringify(body), headers, queryStringParameters: query, requestContext: { http: { method, sourceIp: ip } },
   });
   const auth = (password) => (password === null ? {} : { "x-admin-password": password });
   const admin = {
@@ -37,15 +37,15 @@ const setup = async ({ config = {} } = {}) => {
   };
   const status = () => send("/prize", "GET");
   const claim = async ({ signer, drawId, winnerAddress, name = NAME, contact = EMAIL, signature } = {}) => send("/prize/claim", "POST", {
-    body: { name, contact, signature: signature ?? await signer.signMessage(prizeClaimMessage(drawId, winnerAddress)) },
+    body: { name, contact, signature: signature ?? await signer.signMessage(prizeClaimMessage(drawId, winnerAddress, name, contact)) },
   });
   return { store, clock, logs, send, admin, status, claim };
 };
 
 test("the browser and the faucet build the same claim message", () => {
   const address = Wallet.createRandom().address;
-  assert.equal(browserMessage("draw-1", address.toLowerCase()), prizeClaimMessage("draw-1", address));
-  assert.match(prizeClaimMessage("draw-1", address), /draw draw-1 - winner 0x[0-9a-fA-F]{40}$/);
+  assert.equal(browserMessage("draw-1", address.toLowerCase(), " Dana  Ex ", "a@b.co"), prizeClaimMessage("draw-1", address, "Dana Ex", " a@b.co"));
+  assert.match(prizeClaimMessage("draw-1", address, "Dana", "a@b.co"), /draw draw-1 - winner 0x[0-9a-fA-F]{40} - name Dana - contact a@b\.co$/);
 });
 
 test("GET /prize is unpublished until the admin sets a winner, and shows only { published, drawId, winnerAddress }", async () => {
@@ -127,6 +127,46 @@ test("claims before publication, after clearing, or with bad fields are refused"
   assert.equal(t.store.prizeClaims.size, 0);
 });
 
+test("a captured signature cannot be replayed with other contact details", async () => {
+  const t = await setup();
+  const winner = Wallet.createRandom();
+  await t.admin.set({ winnerAddress: winner.address, drawId: "d" });
+  const sig = await winner.signMessage(prizeClaimMessage("d", winner.address, NAME, EMAIL));
+  const replay = await t.claim({ name: "Mallory", contact: "mallory@example.org", signature: sig });
+  assert.equal(replay.statusCode, 403);
+  assert.equal(t.store.prizeClaims.size, 0, "the replay took no slot");
+  assert.equal((await t.claim({ name: `  ${NAME} `, contact: EMAIL, signature: sig })).statusCode, 200, "whitespace is normalised before checking");
+});
+
+test("invisible and bidi characters in the details are refused", async () => {
+  const t = await setup();
+  const winner = Wallet.createRandom();
+  await t.admin.set({ winnerAddress: winner.address, drawId: "d" });
+  for (const contact of ["\u202Egro.elpmaxe@anad", "dana\u200b@example.org", "dana@example.org\u0085"]) {
+    assert.equal((await t.claim({ signer: winner, drawId: "d", winnerAddress: winner.address, contact })).statusCode, 400, JSON.stringify(contact));
+  }
+  assert.equal((await t.claim({ signer: winner, drawId: "d", winnerAddress: winner.address, name: "Da\u2066na" })).statusCode, 400);
+});
+
+test("a claim stays readable by draw id and address after the winner is replaced or cleared", async () => {
+  const t = await setup();
+  const first = Wallet.createRandom();
+  const second = Wallet.createRandom();
+  await t.admin.set({ winnerAddress: first.address, drawId: "d1" });
+  assert.equal((await t.claim({ signer: first, drawId: "d1", winnerAddress: first.address })).statusCode, 200);
+  await t.admin.set({ winnerAddress: second.address, drawId: "d2" });
+  assert.equal(parse(await t.admin.claim()).claim, null, "the published draw has no claim yet");
+  const lookup = (query, password = PASSWORD) => t.send("/admin/prize/claim", "GET", { headers: { "x-admin-password": password } , query });
+  assert.equal(parse(await lookup({ drawId: "d1", address: first.address.toLowerCase() })).claim.name, NAME);
+  await t.admin.set({ clear: true });
+  const afterClear = parse(await lookup({ drawId: "d1", address: first.address }));
+  assert.equal(afterClear.published, false);
+  assert.equal(afterClear.claim.contact, EMAIL);
+  assert.equal(parse(await lookup({ drawId: "d2", address: second.address })).claim, null);
+  assert.equal((await lookup({ drawId: "d1" })).statusCode, 400);
+  assert.equal((await lookup({ drawId: "d1", address: first.address }, "wrong")).statusCode, 401);
+});
+
 test("a phone number is accepted as contact", () => {
   assert.equal(parseClaim({ name: "A", contact: "+972 (50) 123-4567", signature: `0x${"a".repeat(130)}` })?.contact, "+972 (50) 123-4567");
   assert.equal(parseClaim({ name: "A", contact: "12345", signature: `0x${"a".repeat(130)}` }), null);
@@ -147,7 +187,7 @@ test("logs never contain the name, contact or signature", async () => {
   const other = Wallet.createRandom();
   await t.admin.set({ winnerAddress: winner.address, drawId: "d" });
   await t.claim({ signer: other, drawId: "d", winnerAddress: winner.address });
-  const sig = await winner.signMessage(prizeClaimMessage("d", winner.address));
+  const sig = await winner.signMessage(prizeClaimMessage("d", winner.address, NAME, EMAIL));
   assert.equal((await t.claim({ signature: sig })).statusCode, 200);
   assert.equal((await t.claim({ signature: sig })).statusCode, 409);
   const text = t.logs.join("\n");

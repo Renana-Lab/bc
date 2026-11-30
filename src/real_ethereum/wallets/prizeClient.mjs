@@ -3,8 +3,10 @@ import { adminAuthFailure, adminAuthHeaders, adminBodyAuth } from "./adminAuthHe
 
 // Browser client for the faucet's prize-draw endpoints (infrastructure/faucet/prize.js).
 // The claim message must stay byte-identical to the faucet's prizeClaimMessage (scripts/faucet/prize.test.mjs checks it).
-export const prizeClaimMessage = (drawId, winnerAddress) =>
-  `Renana Lab auction experiment - prize claim - draw ${drawId} - winner ${getAddress(winnerAddress)}`;
+// The name and contact are signed too (normalised: trimmed, inner whitespace collapsed), exactly as the faucet rebuilds them.
+export const normalizeText = (value) => String(value ?? "").trim().replace(/\s+/g, " ");
+export const prizeClaimMessage = (drawId, winnerAddress, name, contact) =>
+  `Renana Lab auction experiment - prize claim - draw ${drawId} - winner ${getAddress(winnerAddress)} - name ${normalizeText(name)} - contact ${normalizeText(contact)}`;
 
 export const MAX_NAME_CHARS = 100;
 export const MAX_CONTACT_CHARS = 200;
@@ -34,7 +36,7 @@ export const isPrizeWinner = (prize, address) => {
 };
 
 const CLAIM_ERRORS = {
-  bad_request: "Check your name and enter a valid email address or phone number.",
+  bad_request: "Check your name and enter a valid email address or phone number (no special invisible characters).",
   not_winner: "This browser's wallet is not the winning wallet.",
   not_published: "The draw result is no longer published. Please contact the lab.",
   rate_limited: "Too many attempts. Wait a few minutes and try again.",
@@ -42,8 +44,10 @@ const CLAIM_ERRORS = {
 
 // POST /prize/claim. Signs the fixed message with `signMessage` (the embedded wallet, no prompt) and sends it with the
 // details. Resolves "claimed", or "already_claimed" when the claim was recorded before; otherwise throws a user-ready Error.
-export const submitPrizeClaim = async ({ faucetUrl, prize, name, contact, signMessage, fetchImpl = defaultFetch }) => {
-  const signature = await signMessage(prizeClaimMessage(prize.drawId, prize.winnerAddress));
+export const submitPrizeClaim = async ({ faucetUrl, prize, name: rawName, contact: rawContact, signMessage, fetchImpl = defaultFetch }) => {
+  const name = normalizeText(rawName);
+  const contact = normalizeText(rawContact);
+  const signature = await signMessage(prizeClaimMessage(prize.drawId, prize.winnerAddress, name, contact));
   let response;
   try {
     response = await fetchImpl(`${baseUrl(faucetUrl)}/prize/claim`, {
@@ -80,9 +84,11 @@ export const setAdminPrize = async ({ faucetUrl, password, proof, winnerAddress,
   throw adminError(response, "The prize could not be saved. Try again.", proof);
 };
 
-// GET /admin/prize/claim -> { published, drawId, winnerAddress, claim: { name, contact, claimedAt, address, drawId } | null }
-export const fetchAdminPrizeClaim = async ({ faucetUrl, password, proof, fetchImpl = defaultFetch }) => {
-  const response = await fetchImpl(`${baseUrl(faucetUrl)}/admin/prize/claim`, { method: "GET", headers: adminAuthHeaders({ proof, password }) });
+// GET /admin/prize/claim[?drawId&address] -> { published, drawId, winnerAddress, claim: { name, contact, claimedAt, address, drawId } | null }
+// Without drawId/address: the claim of the published draw. With both: that draw's claim, also after a clear or replace.
+export const fetchAdminPrizeClaim = async ({ faucetUrl, password, proof, drawId, address, fetchImpl = defaultFetch }) => {
+  const query = drawId || address ? `?${new URLSearchParams({ drawId: drawId || "", address: address || "" })}` : "";
+  const response = await fetchImpl(`${baseUrl(faucetUrl)}/admin/prize/claim${query}`, { method: "GET", headers: adminAuthHeaders({ proof, password }) });
   const body = await readJson(response);
   if (response.status === 200 && typeof body.published === "boolean") return body;
   throw adminError(response, "The prize claim could not be read.", proof);

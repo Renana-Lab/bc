@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { verifyMessage, Wallet } from "ethers";
 import PrizeBanner from "./PrizeBanner";
 import { fetchPrize, prizeClaimMessage, submitPrizeClaim } from "./prizeClient.mjs";
@@ -19,7 +19,7 @@ const makeFetch = ({ prize = published, prizeStatus = 200, claimStatus } = {}) =
     const body = JSON.parse(init.body);
     claims.push(body);
     if (claimStatus) return reply(claimStatus, { error: claimStatus === 409 ? "already_claimed" : "not_winner" });
-    const signer = verifyMessage(prizeClaimMessage(prize.drawId, prize.winnerAddress), body.signature);
+    const signer = verifyMessage(prizeClaimMessage(prize.drawId, prize.winnerAddress, body.name, body.contact), body.signature);
     return signer === prize.winnerAddress ? reply(200, { status: "claimed", claimedAt: 1 }) : reply(403, { error: "not_winner" });
   });
   return { fetchImpl, claims };
@@ -53,7 +53,8 @@ describe("participant prize banner", () => {
   test("draws nothing while the draw is not published (including a 404 from an older faucet)", async () => {
     const { fetchImpl } = makeFetch({ prizeStatus: 404 });
     renderBanner(winner, fetchImpl);
-    await waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    await act(async () => {});
+    expect(fetchImpl).toHaveBeenCalled();
     expect(screen.queryByTestId("prize-banner")).toBeNull();
   });
 
@@ -65,8 +66,20 @@ describe("participant prize banner", () => {
     expect(screen.queryByTestId("prize-banner")).toBeNull();
     view.unmount();
     renderBanner(other, fetchImpl);
-    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("prize-banner")).toBeNull();
+  });
+
+  test("dismissing an unsent winner form hides it only until the page is loaded again", async () => {
+    const { fetchImpl } = makeFetch();
+    const view = renderBanner(winner, fetchImpl);
+    await screen.findByText("You won!");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("prize-banner")).toBeNull();
+    view.unmount();
+    renderBanner(winner, fetchImpl);
+    expect(await screen.findByText("You won!")).toBeTruthy();
   });
 
   test("match: You won!, the form signs silently with the embedded wallet and posts the claim, then thanks", async () => {
@@ -78,10 +91,10 @@ describe("participant prize banner", () => {
     fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "dana@example.org" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByText("Thanks, we will contact you.")).toBeTruthy();
-    expect(signMessage).toHaveBeenCalledWith(prizeClaimMessage("draw-1", winner.address));
+    expect(signMessage).toHaveBeenCalledWith(prizeClaimMessage("draw-1", winner.address, "Dana", "dana@example.org"));
     expect(claims).toHaveLength(1);
     expect(claims[0]).toMatchObject({ name: "Dana", contact: "dana@example.org" });
-    expect(verifyMessage(prizeClaimMessage("draw-1", winner.address), claims[0].signature)).toBe(winner.address);
+    expect(verifyMessage(prizeClaimMessage("draw-1", winner.address, "Dana", "dana@example.org"), claims[0].signature)).toBe(winner.address);
   });
 
   test("a claim the server already has shows the thanks message too", async () => {

@@ -719,7 +719,7 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
       if (!claim) return json(400, { error: "bad_request" });
       const current = await store.getPrize();
       if (!current) return json(404, { error: "not_published" });
-      if (!prize.isWinnerSignature(current, claim.signature)) {
+      if (!prize.isWinnerSignature(current, claim)) {
         event("prize_claim_rejected", { drawId: current.drawId, reason: "signer" });
         return json(403, { error: "not_winner" });
       }
@@ -762,13 +762,21 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
     }
   };
 
-  // GET /admin/prize/claim: the stored claim for the published draw and winner, or { claim: null }.
+  // GET /admin/prize/claim[?drawId=&address=]: the stored claim for the published draw and winner, or for the draw and address
+  // asked for (so a claim stays readable after the winner was cleared or replaced). { claim: null } when there is none.
   const adminPrizeClaim = async (request) => {
     try {
       const auth = await adminAuth(request, headerValue(request, "x-admin-password"));
       if (auth.denied) return auth.denied;
+      const query = queryOf(request);
+      let target = null;
+      if (query.drawId !== undefined || query.address !== undefined) {
+        target = prize.parsePrize({ drawId: query.drawId, winnerAddress: query.address });
+        if (!target) return json(400, { error: "bad_request" });
+      }
       const current = await store.getPrize();
-      const stored = current ? await store.getPrizeClaim(current.drawId, current.winnerAddress) : null;
+      const lookup = target || current;
+      const stored = lookup ? await store.getPrizeClaim(lookup.drawId, lookup.winnerAddress) : null;
       return json(200, {
         ...publicPrize(current),
         claim: stored ? { drawId: stored.drawId, address: stored.address, name: stored.name, contact: stored.contact, claimedAt: stored.claimedAt } : null,

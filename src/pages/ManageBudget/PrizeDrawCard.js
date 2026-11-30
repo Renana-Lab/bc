@@ -13,6 +13,14 @@ const defaultApi = { fetchPrize, fetchAdminPrizeClaim, setAdminPrize };
 const when = (seconds) => { try { return new Date(seconds * 1000).toLocaleString(); } catch { return ""; } };
 const mono = { fontFamily: "monospace", fontSize: 13, wordBreak: "break-all" };
 
+const ClaimDetails = ({ claim }) => (
+  <>
+    <br />Name: {claim.name}
+    <br />Contact: {claim.contact}
+    <br />Time: {when(claim.claimedAt)}
+  </>
+);
+
 export const PrizeDrawCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_URL, api: apiOverride, pollMs = CLAIM_POLL_MS }) => {
   const apiRef = useRef({ ...defaultApi, ...apiOverride });
   const api = apiRef.current;
@@ -24,6 +32,9 @@ export const PrizeDrawCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_URL
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState({ text: "", error: false });
+  const [earlier, setEarlier] = useState(null); // a claim of an earlier (cleared or replaced) draw
+  const [lookupDraw, setLookupDraw] = useState("");
+  const [lookupAddress, setLookupAddress] = useState("");
 
   const loadPublic = useCallback(async () => setPrize(await api.fetchPrize({ faucetUrl })), [api, faucetUrl]);
   useEffect(() => { loadPublic(); }, [loadPublic]);
@@ -47,20 +58,35 @@ export const PrizeDrawCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_URL
     setPrize({ published: result.published, drawId: result.drawId, winnerAddress: result.winnerAddress });
   };
   const loadClaim = (typed = password) => run(typed, async (auth) => applyAdmin(await api.fetchAdminPrizeClaim({ faucetUrl, ...auth })));
+  // A claim that was on screen stays visible (as an earlier claim) after the winner is replaced or cleared.
+  const keepShownClaim = () => { if (claimData?.claim) setEarlier(claimData.claim); };
   const publish = (event) => {
     event.preventDefault();
     run(password, async (auth) => {
       const next = await api.setAdminPrize({ faucetUrl, ...auth, winnerAddress: winnerAddress.trim(), drawId: drawId.trim() });
+      keepShownClaim();
+      setClaimData(null);
       setPrize(next);
       setWinnerAddress("");
       setDrawId("");
-      applyAdmin(await api.fetchAdminPrizeClaim({ faucetUrl, ...auth }));
+      // The winner is live at this point: a failed follow-up read must not look like a failed publish (the poll retries it).
+      try { applyAdmin(await api.fetchAdminPrizeClaim({ faucetUrl, ...auth })); } catch { /* polled again */ }
     }, "Winner published.");
   };
   const clear = () => run(password, async (auth) => {
     setPrize(await api.setAdminPrize({ faucetUrl, ...auth, clear: true }));
+    keepShownClaim();
     setClaimData(null);
   }, "Winner cleared.");
+  // Claims stay stored after a clear or replace (180 days); this reads one back by draw id and winner address.
+  const lookUp = (event) => {
+    event.preventDefault();
+    run(password, async (auth) => {
+      const result = await api.fetchAdminPrizeClaim({ faucetUrl, ...auth, drawId: lookupDraw.trim(), address: lookupAddress.trim() });
+      if (!result.claim) throw new Error("No claim for that draw id and address.");
+      setEarlier(result.claim);
+    });
+  };
 
   // With a credential, the claim loads by itself and is checked again every pollMs until it arrives. These background
   // checks are silent: they never clear a notice or show an error (the "Check claim" button does).
@@ -105,15 +131,25 @@ export const PrizeDrawCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_URL
       </Box>
       {notice.text ? <Alert severity={notice.error ? "error" : "success"} role={notice.error ? "alert" : "status"}>{notice.text}</Alert> : null}
       {claim ? (
-        <Alert severity="success" data-testid="prize-claim">
+        <Alert severity="success" role="status" data-testid="prize-claim">
           <strong>Claim received</strong>
-          <br />Name: {claim.name}
-          <br />Contact: {claim.contact}
-          <br />Time: {when(claim.claimedAt)}
+          <ClaimDetails claim={claim} />
         </Alert>
       ) : prize?.published && claimData ? (
         <Typography variant="body2" color="text.secondary" data-testid="prize-no-claim">No claim yet.</Typography>
       ) : null}
+      {earlier ? (
+        <Alert severity="info" role="status" data-testid="prize-earlier-claim">
+          <strong>Claim for draw {earlier.drawId}</strong> (winner <span style={mono}>{earlier.address}</span>)
+          <ClaimDetails claim={earlier} />
+        </Alert>
+      ) : null}
+      <Box component="form" onSubmit={lookUp} sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
+        <Typography variant="body2" sx={{ width: "100%" }}>Earlier draw (claims are kept after a clear or replace):</Typography>
+        <TextField size="small" label="Draw id" value={lookupDraw} onChange={(e) => setLookupDraw(e.target.value)} inputProps={{ "data-testid": "prize-lookup-draw" }} />
+        <TextField size="small" label="Winner address" value={lookupAddress} onChange={(e) => setLookupAddress(e.target.value)} inputProps={{ "data-testid": "prize-lookup-address", spellCheck: false }} />
+        <Button type="submit" variant="outlined" disabled={busy || !lookupDraw.trim() || !lookupAddress.trim() || (!session.hasCredential && !password)}>Look up claim</Button>
+      </Box>
     </Box>
   );
 };

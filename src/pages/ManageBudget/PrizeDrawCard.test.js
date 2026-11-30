@@ -63,6 +63,7 @@ test("publishes a winner with the password, shows the status, then shows the cla
 test("a wrong password is refused and nothing is published", async () => {
   const server = makeServer();
   render(<PrizeDrawCardBody faucetUrl={FAUCET} api={server.api} />);
+  await act(async () => {});
   fireEvent.change(screen.getByLabelText("Prize admin password"), { target: { value: "nope" } });
   fireEvent.change(screen.getByTestId("prize-winner-input"), { target: { value: WINNER } });
   fireEvent.change(screen.getByTestId("prize-draw-input"), { target: { value: "draw-1" } });
@@ -82,6 +83,49 @@ test("clear winner unpublishes", async () => {
   expect(await screen.findByText("Winner cleared.")).toBeTruthy();
   expect(screen.getByTestId("prize-status").textContent).toBe("Not published");
   expect(server.state.prize).toBeNull();
+});
+
+test("clearing keeps the claim on screen, and an earlier claim can be looked up by draw id and address", async () => {
+  const server = makeServer();
+  server.state.prize = { winnerAddress: WINNER, drawId: "draw-1" };
+  server.state.claim = { name: "Dana", contact: "dana@example.org", claimedAt: 1_700_000_000, address: WINNER, drawId: "draw-1" };
+  server.api.fetchAdminPrizeClaim.mockImplementation(async ({ password, drawId }) => {
+    if (password !== PASSWORD) throw Object.assign(new Error("Wrong password."), { code: "unauthorized" });
+    const pub = server.state.prize ? { published: true, ...server.state.prize } : { published: false, drawId: null, winnerAddress: null };
+    if (drawId) return { ...pub, claim: drawId === "draw-1" ? server.state.claim : null };
+    return { ...pub, claim: server.state.prize ? server.state.claim : null };
+  });
+  setSessionPassword(PASSWORD);
+  render(<PrizeDrawCardBody faucetUrl={FAUCET} api={server.api} />);
+  expect((await screen.findByTestId("prize-claim")).textContent).toContain("Dana");
+  fireEvent.click(screen.getByRole("button", { name: "Clear winner" }));
+  expect(await screen.findByText("Winner cleared.")).toBeTruthy();
+  expect(screen.queryByTestId("prize-claim")).toBeNull();
+  expect(screen.getByTestId("prize-earlier-claim").textContent).toContain("dana@example.org");
+
+  fireEvent.change(screen.getByTestId("prize-lookup-draw"), { target: { value: "draw-0" } });
+  fireEvent.change(screen.getByTestId("prize-lookup-address"), { target: { value: WINNER } });
+  fireEvent.click(screen.getByRole("button", { name: "Look up claim" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/No claim for that draw/);
+  fireEvent.change(screen.getByTestId("prize-lookup-draw"), { target: { value: "draw-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Look up claim" }));
+  await waitFor(() => expect(server.api.fetchAdminPrizeClaim).toHaveBeenLastCalledWith(expect.objectContaining({ drawId: "draw-1", address: WINNER })));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Look up claim" }).disabled).toBe(false));
+  expect(screen.getByTestId("prize-earlier-claim").textContent).toContain("Dana");
+});
+
+test("a publish that worked is reported as published even if the follow-up claim read fails", async () => {
+  const server = makeServer();
+  setSessionPassword(PASSWORD);
+  server.api.fetchAdminPrizeClaim.mockRejectedValue(Object.assign(new Error("The prize claim could not be read."), { code: "failed" }));
+  render(<PrizeDrawCardBody faucetUrl={FAUCET} api={server.api} />);
+  await act(async () => {});
+  fireEvent.change(screen.getByTestId("prize-winner-input"), { target: { value: WINNER } });
+  fireEvent.change(screen.getByTestId("prize-draw-input"), { target: { value: "draw-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Publish winner" }));
+  expect(await screen.findByText("Winner published.")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(server.state.prize).toEqual({ winnerAddress: WINNER, drawId: "draw-1" });
 });
 
 describe("admin client", () => {
