@@ -255,8 +255,29 @@ configures, and does nothing when nobody is on the site. No admin browser tab ha
 
 Optional deploy flags: `--seller-schedule "rate(1 minute)"` (or `disabled`), `--seller-low-balance 0.5` (TEST per bot, alarm on the existing alert topic), `--seller-funding-max-wei 0`.
 
+## Prize draw
+
+No contract involved. The admin publishes the winning wallet address and a draw id; each participant's page compares it
+with its own embedded wallet and shows the result. The winner leaves a name and an email or phone number, authenticated by
+an EIP-191 signature from the winning wallet.
+
+| Route | Auth | Body / answer |
+|---|---|---|
+| `POST /admin/prize` | admin (wallet proof or password) | `{ winnerAddress, drawId }` publishes or replaces; `{ clear: true }` unpublishes. `drawId`: `[A-Za-z0-9_.~-]{1,64}`. |
+| `GET /prize` | public | `{ published, drawId, winnerAddress }` only. |
+| `POST /prize/claim` | public, signed | `{ name, contact, signature }`. `signature` = `personal_sign` of `Renana Lab auction experiment - prize claim - draw <drawId> - winner <checksummed winnerAddress>`. Recovered signer must equal the published winner (`403 not_winner`); stored once per (draw, winner) by a conditional put (`409 already_claimed`); `404 not_published` when nothing is published. `name` up to 100 characters, `contact` an email or phone number up to 200, no control characters. Own rate limit (30 per caller / 300 global per window). |
+| `GET /admin/prize/claim` | admin | `{ published, drawId, winnerAddress, claim: { name, contact, claimedAt, address, drawId } \| null }` for the published draw. |
+
+Items: `config#prize` (cleared by overwriting it without a winner, so no new IAM permission is needed) and
+`prize-claim#<drawId>#<address>`, which expires by DynamoDB TTL after 180 days. The name, contact and signature are never
+logged; the events carry the draw id only (`admin_prize_set`, `admin_prize_cleared`, `prize_claimed`, `prize_claim_rejected`).
+
+A faucet deployed before this feature answers `404` on `/prize`; the participant UI treats that (and any error) as "not
+published", so the frontend can ship first. The admin card says "Redeploy" when `/admin/prize` answers 404.
+
 ## Files
 
+* `prize.js` - prize-draw message format and validation (the browser copy is `src/real_ethereum/wallets/prizeClient.mjs`)
 * `adminWalletAuth.js` - verifies the `x-admin-proof` wallet proof and the on-chain admin role (cached)
 * `adminAuth.js` - scrypt hashing / constant-time checks for the admin password; `../../scripts/faucet/setAdminPassword.js` creates the hash
 * `handler.js` - Lambda logic (`createFaucetHandler` is dependency-injected; `handler` is the AWS entry point)

@@ -11,6 +11,7 @@ import { useIsAdminWallet } from "./useIsAdminWallet";
 import AdminWalletPanel from "./AdminWalletPanel";
 import AutoSweepHost from "./AutoSweepHost";
 import AdminMessageHost from "./AdminMessageHost";
+import PrizeBanner from "./PrizeBanner";
 import { setModeProvider } from "./modeProvider";
 import { createIndexedDbStorage, createLocalProvider, createLocalWallet } from "./localWallet.mjs";
 import { getTargetNetwork } from "../sapphireNetworks";
@@ -360,6 +361,9 @@ const InvisibleWalletHost = () => {
       {!adminSlot && !isAdmin && address && !needsMigration ? (
         <ParticipantIdentityPanel wallet={wallet} address={address}
           experimentCode={experimentCode} offerProof={justClaimed} />
+      ) : null}
+      {!adminSlot && !isAdmin && address && !needsMigration && faucetUrl ? (
+        <PrizeBanner wallet={wallet} address={address} faucetUrl={faucetUrl} />
       ) : null}
       {needsMigration ? <MigrationUnlock wallet={wallet} onDone={() => setNeedsMigration(false)} /> : null}
       {isAdmin && address ? (

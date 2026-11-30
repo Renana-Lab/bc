@@ -1,0 +1,122 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { verifyMessage, Wallet } from "ethers";
+import PrizeBanner from "./PrizeBanner";
+import { fetchPrize, prizeClaimMessage, submitPrizeClaim } from "./prizeClient.mjs";
+import { createOwnershipProof } from "./ownershipProof.mjs";
+
+const FAUCET = "https://faucet.example";
+const winner = new Wallet(`0x${"11".repeat(32)}`);
+const other = new Wallet(`0x${"22".repeat(32)}`);
+const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+const published = { published: true, drawId: "draw-1", winnerAddress: winner.address };
+
+// A fake faucet: GET /prize answers `prize`; POST /prize/claim checks the signer like the server does.
+const makeFetch = ({ prize = published, prizeStatus = 200, claimStatus } = {}) => {
+  const claims = [];
+  const fetchImpl = jest.fn(async (url, init) => {
+    if (url.endsWith("/prize")) return reply(prizeStatus, prizeStatus === 200 ? prize : { error: "not_found" });
+    const body = JSON.parse(init.body);
+    claims.push(body);
+    if (claimStatus) return reply(claimStatus, { error: claimStatus === 409 ? "already_claimed" : "not_winner" });
+    const signer = verifyMessage(prizeClaimMessage(prize.drawId, prize.winnerAddress), body.signature);
+    return signer === prize.winnerAddress ? reply(200, { status: "claimed", claimedAt: 1 }) : reply(403, { error: "not_winner" });
+  });
+  return { fetchImpl, claims };
+};
+
+const renderBanner = (wallet, fetchImpl) => render(<PrizeBanner wallet={wallet} address={wallet.address} faucetUrl={FAUCET} fetchImpl={fetchImpl} />);
+const uploadProof = (proof) => {
+  const opener = screen.queryByTestId("prize-proof-open");
+  if (opener) fireEvent.click(opener);
+  const file = new File([typeof proof === "string" ? proof : JSON.stringify(proof)], "wallet-proof.json", { type: "application/json" });
+  fireEvent.change(screen.getByTestId("prize-proof-file"), { target: { files: [file] } });
+};
+
+beforeEach(() => window.localStorage.clear());
+
+describe("prize client", () => {
+  test("an old faucet (404), a network error or a malformed answer count as not published", async () => {
+    expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(404, { error: "not_found" }) })).published).toBe(false);
+    expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => { throw new TypeError("Failed to fetch"); } })).published).toBe(false);
+    expect((await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(200, { published: true, drawId: "d", winnerAddress: "0x12" }) })).published).toBe(false);
+    expect(await fetchPrize({ faucetUrl: FAUCET, fetchImpl: async () => reply(200, published) })).toEqual(published);
+  });
+  test("a claim signed by the wrong wallet is refused with a readable message", async () => {
+    const { fetchImpl } = makeFetch();
+    await expect(submitPrizeClaim({ faucetUrl: FAUCET, prize: published, name: "A", contact: "a@b.co", signMessage: (m) => other.signMessage(m), fetchImpl }))
+      .rejects.toThrow(/not the winning wallet/);
+  });
+});
+
+describe("participant prize banner", () => {
+  test("draws nothing while the draw is not published (including a 404 from an older faucet)", async () => {
+    const { fetchImpl } = makeFetch({ prizeStatus: 404 });
+    renderBanner(winner, fetchImpl);
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    expect(screen.queryByTestId("prize-banner")).toBeNull();
+  });
+
+  test("no match: says the participant did not win, and can be dismissed for good", async () => {
+    const { fetchImpl } = makeFetch();
+    const view = renderBanner(other, fetchImpl);
+    expect(await screen.findByText(/The draw is done, you did not win this time, thanks for taking part/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("prize-banner")).toBeNull();
+    view.unmount();
+    renderBanner(other, fetchImpl);
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("prize-banner")).toBeNull();
+  });
+
+  test("match: You won!, the form signs silently with the embedded wallet and posts the claim, then thanks", async () => {
+    const { fetchImpl, claims } = makeFetch();
+    const signMessage = jest.fn((message) => winner.signMessage(message));
+    render(<PrizeBanner wallet={{ signMessage }} address={winner.address.toLowerCase()} faucetUrl={FAUCET} fetchImpl={fetchImpl} />);
+    expect(await screen.findByText("You won!")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("prize-name"), { target: { value: " Dana " } });
+    fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "dana@example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Thanks, we will contact you.")).toBeTruthy();
+    expect(signMessage).toHaveBeenCalledWith(prizeClaimMessage("draw-1", winner.address));
+    expect(claims).toHaveLength(1);
+    expect(claims[0]).toMatchObject({ name: "Dana", contact: "dana@example.org" });
+    expect(verifyMessage(prizeClaimMessage("draw-1", winner.address), claims[0].signature)).toBe(winner.address);
+  });
+
+  test("a claim the server already has shows the thanks message too", async () => {
+    const { fetchImpl } = makeFetch({ claimStatus: 409 });
+    renderBanner(winner, fetchImpl);
+    await screen.findByText("You won!");
+    fireEvent.change(screen.getByTestId("prize-name"), { target: { value: "Dana" } });
+    fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "+972 50 123 4567" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Thanks, we will contact you.")).toBeTruthy();
+  });
+
+  test("a refused claim shows the error and keeps the form", async () => {
+    const { fetchImpl } = makeFetch({ claimStatus: 403 });
+    renderBanner(winner, fetchImpl);
+    await screen.findByText("You won!");
+    fireEvent.change(screen.getByTestId("prize-name"), { target: { value: "Dana" } });
+    fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "dana@example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/not the winning wallet/);
+    expect(screen.getByTestId("prize-name")).toBeTruthy();
+  });
+
+  test("proof file fallback: the winner's file says to contact the lab; another file does not match", async () => {
+    const { fetchImpl, claims } = makeFetch();
+    renderBanner(other, fetchImpl);
+    await screen.findByTestId("prize-banner");
+    const winnerProof = await createOwnershipProof({ signMessage: (m) => winner.signMessage(m), address: winner.address, experimentId: "Exp_1" });
+    uploadProof(winnerProof);
+    expect((await screen.findByTestId("prize-proof-result")).textContent).toMatch(/belongs to the winning wallet.*contact the lab/);
+    const otherProof = await createOwnershipProof({ signMessage: (m) => other.signMessage(m), address: other.address, experimentId: "Exp_1" });
+    uploadProof(otherProof);
+    await waitFor(() => expect(screen.getByTestId("prize-proof-result").textContent).toMatch(/does not belong/));
+    uploadProof("{oops");
+    await waitFor(() => expect(screen.getByTestId("prize-proof-result").textContent).toMatch(/not a proof file/));
+    expect(claims).toHaveLength(0); // the file never submits a claim
+  });
+});
