@@ -75,6 +75,7 @@ Set on the **test** Amplify app (never the production app), then build:
 | `REACT_APP_FACTORY_ADDRESS` | address printed in step 2 |
 | `REACT_APP_WALLET_MODE` | `local` |
 | `REACT_APP_FAUCET_URL` | printed by the faucet deployment |
+| `REACT_APP_FAUCET_READ_URL` | printed by the faucet deployment (read-only function for the page-load GETs; optional, see `infrastructure/faucet/README.md`) |
 | `REACT_APP_FAUCET_ADDRESS` | public address of the faucet wallet (optional; lets the Admin Zone show its live balance before the admin status is loaded) |
 | `REACT_APP_ADMIN_ADDRESSES` | admin wallet addresses (comma separated). They see the wallet panel, the "Participants gas" and "Faucet funds" cards |
 | `REACT_APP_LOCAL_WALLET_PASSPHRASE` | leave unset. `required` brings back the old passphrase wallet panel for everyone |
