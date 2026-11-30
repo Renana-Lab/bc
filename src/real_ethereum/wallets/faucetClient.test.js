@@ -37,13 +37,36 @@ describe("faucet client", () => {
     await expect(claimFunds({ ...base, fetchImpl: async () => reply(429, null) })).rejects.toThrow(/busy/);
   });
 
+  test("/status: 429 (Lambda concurrency limit) is retried with jittered backoff, then the real answer is used", async () => {
+    const answers = [reply(429, null), reply(429, null), reply(200, { open: true, updatedAt: null, pidMode: "open" })];
+    const fetchImpl = jest.fn(async () => answers.shift());
+    const delays = [];
+    const status = await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl, retry: { sleep: async (ms) => { delays.push(ms); }, random: () => 1 } });
+    expect(status).toEqual({ open: true, updatedAt: null, pidMode: "open" });
+    expect(delays).toEqual([1250, 3750]); // 1 s and 3 s, +25 % jitter at random() = 1
+  });
+  test("/status: after 5 throttled tries the status is unknown (null), and the read URL is used for the configured faucet", async () => {
+    process.env.REACT_APP_FAUCET_URL = "https://f.example/";
+    process.env.REACT_APP_FAUCET_READ_URL = "https://read.example";
+    try {
+      const fetchImpl = jest.fn(async () => reply(429, null));
+      const status = await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl, retry: { sleep: async () => {} } });
+      expect(status.open).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      expect(fetchImpl.mock.calls[0][0]).toBe("https://read.example/status");
+      await fetchFaucetStatus({ faucetUrl: "https://other.example", fetchImpl: jest.fn(async (url) => { expect(url).toBe("https://other.example/status"); return reply(200, { open: false }); }) });
+    } finally {
+      delete process.env.REACT_APP_FAUCET_URL;
+      delete process.env.REACT_APP_FAUCET_READ_URL;
+    }
+  });
   test("/status is read as { open, updatedAt } and failures mean unknown, never an exception", async () => {
     expect(await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => reply(200, { open: true, updatedAt: "2026-01-01T00:00:00.000Z" }) })).toEqual({ open: true, updatedAt: "2026-01-01T00:00:00.000Z", pidMode: null });
     for (const pidMode of ["allowlist", "prolific", "open"]) {
       expect((await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => reply(200, { open: true, updatedAt: null, pidMode }) })).pidMode).toBe(pidMode);
     }
     expect((await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => reply(200, { open: true, pidMode: "weird" }) })).pidMode).toBeNull();
-    expect((await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => { throw new Error("offline"); } })).open).toBeNull();
+    expect((await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => { throw new Error("offline"); }, retry: { sleep: async () => {} } })).open).toBeNull();
     expect((await fetchFaucetStatus({ faucetUrl: "https://f.example", fetchImpl: async () => reply(500, {}) })).open).toBeNull();
   });
 

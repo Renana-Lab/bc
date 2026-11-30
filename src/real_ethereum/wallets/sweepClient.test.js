@@ -12,9 +12,19 @@ test("the pid hash matches what the faucet stores for each pid mode", () => {
   expect(pidHashFor({ pidMode: "open" })).toBe("");
 });
 
+test("config: a 429 (Lambda concurrency limit) or a network error is retried with backoff, then read normally", async () => {
+  const answers = [Promise.resolve(reply(429, null)), Promise.reject(new TypeError("Failed to fetch")), Promise.resolve(reply(200, { sweepAddress: "0x1", chainId: 1, pidMode: "open" }))];
+  const fetchImpl = jest.fn(() => answers.shift());
+  const delays = [];
+  const config = await fetchSweepConfig({ faucetUrl: "https://f.example", fetchImpl, retry: { sleep: async (ms) => { delays.push(ms); }, random: () => 0.5 } });
+  expect(config).toMatchObject({ chainId: 1 });
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+  expect(delays).toEqual([1000, 3000]);
+});
+
 test("config and posts never throw", async () => {
   expect(await fetchSweepConfig({ faucetUrl: "https://f.example/", fetchImpl: async () => reply(200, { sweepAddress: "0x1", chainId: 1, pidMode: "open" }) })).toMatchObject({ chainId: 1 });
-  expect(await fetchSweepConfig({ faucetUrl: "https://f.example", fetchImpl: async () => { throw new Error("offline"); } })).toBeNull();
+  expect(await fetchSweepConfig({ faucetUrl: "https://f.example", fetchImpl: async () => { throw new Error("offline"); }, retry: { sleep: async () => {} } })).toBeNull();
   expect(await fetchSweepConfig({ faucetUrl: "https://f.example", fetchImpl: async () => reply(500, {}) })).toBeNull();
   const calls = [];
   const result = await postSweep({ faucetUrl: "https://f.example/", path: "/sweep/arm", payload: { a: 1 }, fetchImpl: async (url, init) => { calls.push([url, init.method]); return reply(200, { status: "armed" }); } });
