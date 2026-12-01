@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { getWalletMode, getWalletScopeOverride, isPassphraseRequired } from "./walletMode.mjs";
 import { WALLET_UNREADABLE } from "./silentVault.mjs";
 import { ensureParticipantIdInUrl, getParticipantContext, requestPersistentStorage, stripParticipantParams } from "./participantId.mjs";
-import ParticipantIdentityPanel from "./ParticipantIdentityPanel";
 import { claimFunds, fetchFaucetStatus, FAUCET_MESSAGES } from "./faucetClient.mjs";
 import { autoClaim } from "./autoClaim.mjs";
 import { scopeIdFor } from "./silentVault.mjs";
@@ -294,9 +293,6 @@ const InvisibleWalletHost = () => {
   const [address, setAddress] = useState("");
   const [needsMigration, setNeedsMigration] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const [justClaimed, setJustClaimed] = useState(false); // the faucet paid this page load: offer the proof file once
-  const mounted = useRef(false); // autoClaim shares one attempt per address (Strict Mode), so check mount, not the effect run
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [unsupported, setUnsupported] = useState(""); // "" | "storage" | "unreadable"
   const { isAdmin } = useIsAdminWallet();
 
@@ -334,7 +330,6 @@ const InvisibleWalletHost = () => {
     autoClaim({
       faucetUrl, address, strictPid, openPid, studyId, experimentCode,
       readBalance: () => provider.request({ method: "eth_getBalance", params: [address, "latest"] }),
-      onPaid: () => { if (mounted.current) setJustClaimed(true); }, // "paid" only, never "already_paid"
     }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; };
   }, [adminSlot, address, faucetUrl, strictPid, openPid, studyId, experimentCode, provider]);
@@ -357,10 +352,6 @@ const InvisibleWalletHost = () => {
       {!adminSlot && address ? (
         <AdminMessageHost wallet={wallet} address={address} faucetUrl={faucetUrl}
           strictPid={strictPid} openPid={openPid} isAdmin={isAdmin} />
-      ) : null}
-      {!adminSlot && !isAdmin && address && !needsMigration ? (
-        <ParticipantIdentityPanel wallet={wallet} address={address}
-          experimentCode={experimentCode} offerProof={justClaimed} />
       ) : null}
       {!adminSlot && !isAdmin && address && !needsMigration && faucetUrl ? (
         <PrizeBanner wallet={wallet} address={address} faucetUrl={faucetUrl} />

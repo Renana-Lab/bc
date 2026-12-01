@@ -1,0 +1,153 @@
+// Participant prize-draw banner. Fixed at the bottom centre, never taller than the viewport (it scrolls inside instead),
+// and kept clear of the home indicator / rounded corners on phones (safe-area insets).
+
+$ink: #1c2340;
+$border: #c9cfe8;
+$win-bg: #f1fbf3;
+$win-border: #7cc58b;
+$green: #2f6f3e;
+
+.banner {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 2900;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px); // fallback for browsers without dvh
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid $border;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  background: #ffffff;
+  color: $ink;
+  font: 0.95rem system-ui, sans-serif;
+}
+
+.win {
+  background: $win-bg;
+  border-color: $win-border;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.iconButton {
+  min-width: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+}
+
+.title {
+  font-size: 1.1rem;
+}
+
+.intro {
+  margin: 6px 0 10px;
+}
+
+.label {
+  display: block;
+}
+
+.input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0 8px;
+  padding: 7px 9px;
+  border: 1px solid #b8bfd9;
+  border-radius: 6px;
+  font: inherit;
+  font-size: max(16px, 1em); // below 16px iOS Safari zooms the page when the field gets focus (also in landscape)
+}
+
+.submit {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 6px;
+  background: $green;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}
+
+.error {
+  margin: 8px 0 0;
+  color: #a12828;
+  font-size: 0.85rem;
+}
+
+// Minimized winner form: a small floating pill in the bottom-right corner that reopens the form.
+.reopen {
+  position: fixed;
+  right: 12px;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 2900;
+  padding: 8px 14px;
+  border: 1px solid $win-border;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  background: $win-bg;
+  color: $green;
+  font: 600 0.9rem system-ui, sans-serif;
+  cursor: pointer;
+}
+
+@media (max-width: 480px) {
+  .banner {
+    width: calc(100vw - 16px);
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 0.9rem;
+  }
+
+  .title {
+    font-size: 1rem;
+  }
+
+  .intro {
+    margin: 4px 0 8px;
+  }
+
+  .input {
+    margin: 2px 0 6px;
+    padding: 6px 8px;
+  }
+
+  .submit {
+    width: 100%;
+  }
+
+  .reopen {
+    padding: 7px 12px;
+    font-size: 0.85rem;
+  }
+}
