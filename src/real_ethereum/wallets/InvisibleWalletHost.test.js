@@ -5,7 +5,6 @@ import { __resetAutoClaimForTests } from "./autoClaim.mjs";
 import { WALLET_OVERRIDE_KEY, WALLET_SCOPE_OVERRIDE_KEY } from "./walletMode.mjs";
 import { getModeProvider, setModeProvider } from "./modeProvider";
 import { scopeIdFor } from "./silentVault.mjs";
-import { getAddress } from "ethers";
 
 const mockAdmin = { value: false };
 jest.mock("./useIsAdminWallet", () => ({ useIsAdminWallet: () => ({ account: "0xadmin", isAdmin: mockAdmin.value }) }));
@@ -81,12 +80,11 @@ afterEach(() => {
 
 describe("participant", () => {
   test("never sees a wallet panel, address, balance, backup, faucet button or wallet/TEST/gas wording", async () => {
-    window.localStorage.setItem("data-market:ownership-proof-offered", ADDRESS); // proof offer already handled
     const view = render(<WalletModePanel />);
     await waitFor(() => expect(claimCalls).toHaveLength(1));
     await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
-    // The only thing drawn is the collapsed "Prize proof" corner button (ownership proof file).
-    expect(view.container.textContent).toBe("Prize proof");
+    // Nothing is drawn for a participant (no wallet UI, no manual "Prize proof" corner button).
+    expect(view.container.textContent).toBe("");
     expect(screen.queryByTestId("local-wallet-panel")).toBeNull();
     expect(screen.queryByTestId("admin-wallet-panel")).toBeNull();
     for (const text of [/wallet/i, /TEST/, /gas/i, /staff/i, /backup/i, /request test funds/i, ADDRESS]) {
@@ -306,7 +304,7 @@ describe("session overrides", () => {
   });
 });
 
-describe("shared link and ownership proof", () => {
+describe("shared link", () => {
   test("no ?pid=: a random id is generated, scopes the wallet, is claimed with, and leaves the address bar", async () => {
     // jsdom here has no window.crypto; the browser's getRandomValues is stood in by Node's WebCrypto
     const hadCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
@@ -330,47 +328,14 @@ describe("shared link and ownership proof", () => {
     expect(window.localStorage.getItem("data-market:generated-participant-code")).toBeNull();
   });
 
-  test("right after the first claim the proof file is offered; saving signs the fixed message and downloads JSON", async () => {
-    const clicks = [];
-    jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() { clicks.push(this.download); });
-    const first = render(<WalletModePanel />);
-    await screen.findByTestId("proof-offer");
-    expect(document.body.textContent).not.toContain(ADDRESS);
-    fireEvent.click(screen.getByRole("button", { name: "Save proof file" }));
-    await screen.findByTestId("ownership-proof");
-    const checksummed = getAddress(ADDRESS);
-    expect(mockWallets[0].signMessage).toHaveBeenCalledWith(`Renana Lab auction experiment - I own wallet ${checksummed} - default`);
-    expect(clicks).toEqual([`wallet-proof-${"a".repeat(8)}.json`]);
-    expect(JSON.parse(screen.getByTestId("ownership-proof").textContent)).toEqual({
-      address: checksummed, message: expect.stringContaining("I own wallet"), signature: `0x${"5".repeat(130)}`,
-    });
-    first.unmount();
-    // offered once: a later claim on this browser shows only the collapsed button
-    __resetAutoClaimForTests();
-    window.history.pushState({}, "", `/?pid=${PID}`);
-    const second = render(<WalletModePanel />);
-    await waitFor(() => expect(claimCalls).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
-    expect(second.container.textContent).toBe("Prize proof");
-  });
-
-  test("already_paid (same pid, new browser = new empty wallet) never offers the proof", async () => {
-    useFaucet({ claim: reply(200, { status: "already_paid" }) });
+  test("a paid first claim offers no proof file or identity panel", async () => {
     const view = render(<WalletModePanel />);
     await waitFor(() => expect(claimCalls).toHaveLength(1));
     await waitFor(() => expect(screen.queryByTestId("preparing-session")).toBeNull());
     expect(screen.queryByTestId("proof-offer")).toBeNull();
-    expect(view.container.textContent).toBe("Prize proof");
-  });
-
-  test("the panel offers only the proof: no personal link, no claim that a link reopens the wallet", async () => {
-    window.localStorage.setItem("data-market:ownership-proof-offered", ADDRESS);
-    render(<WalletModePanel />);
-    fireEvent.click(await screen.findByTestId("identity-open"));
-    expect(screen.getByRole("button", { name: "Prove this wallet is mine" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /personal link/i })).toBeNull();
-    expect(document.body.textContent).not.toMatch(/personal link|opens your wallet/i);
-    expect(document.body.textContent).not.toContain(PID);
+    expect(screen.queryByTestId("identity-open")).toBeNull();
+    expect(mockWallets[0].signMessage).not.toHaveBeenCalled();
+    expect(view.container.textContent).toBe("");
   });
 });
 

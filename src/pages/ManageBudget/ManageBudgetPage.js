@@ -60,7 +60,6 @@ import { AdminSessionControls } from "./AdminGasCards";
 import ParticipantsGasCard from "./ParticipantsGasCard";
 import FaucetFundsCard from "./FaucetFundsCard";
 import SellerBotsCard from "./SellerBotsCard";
-import VerifyPrizeClaimCard from "./VerifyPrizeClaimCard";
 import PrizeDrawCard from "./PrizeDrawCard";
 import {
   BULK_DRAFT_KEY,
@@ -3093,7 +3092,6 @@ const ManageBudgetPage = () => {
             <FaucetFundsCard />
             <SellerBotsCard />
             <PrizeDrawCard />
-            <VerifyPrizeClaimCard />
             <AdminCard
               title="Contract manager"
               open={contractManagerOpen}
