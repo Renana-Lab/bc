@@ -42,12 +42,6 @@ $green: #2f6f3e;
   gap: 12px;
 }
 
-.controls {
-  display: flex;
-  flex: none;
-  gap: 10px;
-}
-
 .iconButton {
   min-width: 24px;
   padding: 0;
@@ -85,6 +79,7 @@ $green: #2f6f3e;
   border: 1px solid #b8bfd9;
   border-radius: 6px;
   font: inherit;
+  font-size: max(16px, 1em); // below 16px iOS Safari zooms the page when the field gets focus (also in landscape)
 }
 
 .submit {
@@ -145,7 +140,6 @@ $green: #2f6f3e;
   .input {
     margin: 2px 0 6px;
     padding: 6px 8px;
-    font-size: 16px; // below 16px iOS Safari zooms the page when the field gets focus
   }
 
   .submit {

@@ -101,6 +101,7 @@ describe("participant prize banner", () => {
     await screen.findByText("You won!");
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull(); // a winner cannot lose the form by accident
     fireEvent.change(screen.getByTestId("prize-name"), { target: { value: "Dana" } });
+    fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "dana@example.org" } });
     fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
     expect(screen.queryByTestId("prize-banner")).toBeNull();
     const reopen = screen.getByTestId("prize-reopen");
@@ -109,6 +110,7 @@ describe("participant prize banner", () => {
     fireEvent.click(reopen);
     expect(screen.getByRole("region", { name: "Prize" })).toBe(document.activeElement);
     expect(screen.getByTestId("prize-name").value).toBe("Dana");
+    expect(screen.getByTestId("prize-contact").value).toBe("dana@example.org");
     expect(screen.queryByTestId("prize-reopen")).toBeNull();
     expect(claims).toHaveLength(0);
     view.unmount();
@@ -138,10 +140,32 @@ describe("participant prize banner", () => {
     await screen.findByText("Thanks, we will contact you.");
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByTestId("prize-banner")).toBeNull();
+    expect(window.localStorage.getItem("data-market:prize-dismissed")).toBe(`draw-1:${winner.address.toLowerCase()}`);
     view.unmount();
+    // Control: with the flag cleared, a fresh mount does show the claimed message, so the check below waits on a loaded draw.
+    window.localStorage.removeItem("data-market:prize-dismissed");
+    const control = renderBanner(winner, fetchImpl);
+    await screen.findByText("Thanks, we will contact you.");
+    control.unmount();
+    window.localStorage.setItem("data-market:prize-dismissed", `draw-1:${winner.address.toLowerCase()}`);
     renderBanner(winner, fetchImpl);
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(3));
     await act(async () => {});
     expect(screen.queryByTestId("prize-banner")).toBeNull();
+  });
+
+  test("a failed send stays visible on the minimized button and the error is kept on reopen", async () => {
+    const { fetchImpl } = makeFetch({ claimStatus: 403 });
+    renderBanner(winner, fetchImpl);
+    await screen.findByText("You won!");
+    fireEvent.change(screen.getByTestId("prize-name"), { target: { value: "Dana" } });
+    fireEvent.change(screen.getByTestId("prize-contact"), { target: { value: "dana@example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
+    expect(screen.getByTestId("prize-reopen").textContent).toBe("You won! Claim prize (not sent yet)");
+    fireEvent.click(screen.getByTestId("prize-reopen"));
+    expect(screen.getByRole("alert").textContent).toMatch(/not the winning wallet/);
   });
 
   test("match: You won!, the form signs silently with the embedded wallet and posts the claim, then thanks", async () => {

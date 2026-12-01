@@ -94,8 +94,8 @@ const PrizeBanner = ({ wallet, address, faucetUrl, fetchImpl, retry, recheckMs =
   if (minimized) {
     return (
       <button type="button" ref={reopenRef} className={styles.reopen} onClick={() => setMinimizedByUser(false)}
-        aria-expanded="false" data-testid="prize-reopen">
-        You won! Claim prize
+        aria-expanded="false" data-testid="prize-reopen" data-error={error ? "true" : undefined}>
+        {error ? "You won! Claim prize (not sent yet)" : "You won! Claim prize"}
       </button>
     );
   }
@@ -124,7 +124,7 @@ const PrizeBanner = ({ wallet, address, faucetUrl, fetchImpl, retry, recheckMs =
       <div className={styles.row}>
         <strong className={styles.title}>You won!</strong>
         <button type="button" className={styles.iconButton} onClick={() => setMinimizedByUser(true)}
-          disabled={state === "sending"} aria-label="Minimize" aria-expanded="true" data-testid="prize-minimize">
+          disabled={state === "sending"} aria-label="Minimize" data-testid="prize-minimize">
           &minus;
         </button>
       </div>
