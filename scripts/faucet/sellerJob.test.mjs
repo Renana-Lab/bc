@@ -1058,3 +1058,33 @@ test("the geth-like mode of the fake chain still exists: pending counts the memp
   assert.ok(await chain.getTransaction(signed.txHash));
   assert.ok(env);
 });
+
+test("a create the node refused outright releases its nonce reservation; an ambiguous failure keeps it", async () => {
+  for (const [error, kept] of [["intrinsic gas too low", false], ["ECONNRESET", true]]) {
+    const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+    await env.run();
+    env.advance(31); env.seen(2);
+    env.chain.state.sendFailure = { when: "before", error };
+    await env.run();
+    assert.equal(botState(env).pendingCreate !== undefined, kept, error);
+  }
+});
+
+test("a transaction mined while the entry waits in a backoff closes it instead of raising a false stuck alert", async () => {
+  for (const hold of ["entry", "step"]) {
+    const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+    await env.run();
+    env.chain.state.autoMine = false;
+    env.advance(120); env.seen(2);
+    await env.run();
+    const st = botState(env);
+    const until = Math.floor(env.clock.ms / 1000) + 4000;
+    if (hold === "entry") st.open[0].retryAt = until; else st.finalizeErrorRetryAt = until;
+    env.chain.mineAll(); // mined just before the alert would fire
+    env.advance(1300); env.seen(2);
+    const result = await env.run();
+    assert.equal(stuckEvents(env).length, 0, `held by ${hold}`);
+    assert.equal(result.finalized, 1);
+    assert.equal(botState(env).open.some((entry) => entry.finalizeTx), false);
+  }
+});

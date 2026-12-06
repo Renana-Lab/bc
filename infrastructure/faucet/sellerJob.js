@@ -399,12 +399,42 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   // An in-flight finalize that has been replaced several times, or has been unmined for too long, needs an admin even when no
   // error was ever raised. At most once per hour per entry.
   function alertIfStuck(bot, entry) {
+    const reason = stuckReason(entry);
+    if (reason) emitStuck(bot, entry, reason);
+  }
+  // The reason to alert now, or null (nothing wrong yet, or already alerted within the hour).
+  function stuckReason(entry) {
     const ft = entry.finalizeTx;
-    if (!ft) return;
+    if (!ft) return null;
     const reason = inflightReason(ft);
-    if (!reason || nowSec() - (entry.stuckAlertAt || 0) < cfg.finalizeStuckRealertSeconds) return;
+    return reason && nowSec() - (entry.stuckAlertAt || 0) >= cfg.finalizeStuckRealertSeconds ? reason : null;
+  }
+  function emitStuck(bot, entry, reason) {
+    const ft = entry.finalizeTx;
     entry.stuckAlertAt = nowSec();
     event("seller_finalize_stuck", { bot: bot.id, auction: entry.address, nonce: Number(ft.nonce), replacements: Number(ft.replacements) || 0, reason });
+  }
+  // For entries that are NOT attempted in this run (backoff): ask the chain first, exactly like the main path does, so a
+  // transaction that was mined a moment ago closes the entry instead of raising a false alert. A chain read that fails
+  // raises nothing now; the next run asks again.
+  async function alertIfStuckChecked(bot, st, entry, result) {
+    const reason = stuckReason(entry);
+    if (!reason) return;
+    try {
+      const ft = entry.finalizeTx;
+      if ((await chain.getAuction(entry.address)).closed) {
+        const ours = await receiptOf([ft.hash, ...(ft.earlier || [])]);
+        await closeEntry(bot, st, entry);
+        if (ours?.receipt.status === 1) {
+          result.finalized += 1;
+          event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: ours.hash });
+        }
+        return;
+      }
+      const found = await receiptOf([ft.hash, ...(ft.earlier || [])]);
+      if (found) return; // mined (a revert is handled by the next attempt): not "stuck in flight"
+    } catch { return; }
+    emitStuck(bot, entry, reason);
   }
 
   // "Ended" is decided by the chain's clock (the contract checks block.timestamp), never by the Lambda's: a lagging chain
@@ -418,7 +448,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     for (const entry of [...st.open]) {
       if (done >= cfg.maxFinalizePerRun || remainingMs() < 15_000) break;
       if (!(chainNow >= Number(entry.endTime) + cfg.finalizeMarginSeconds)) continue;
-      if ((entry.retryAt || 0) > nowSec()) { alertIfStuck(bot, entry); continue; } // not attempted now, but still stuck
+      if ((entry.retryAt || 0) > nowSec()) { await alertIfStuckChecked(bot, st, entry, result); continue; } // not attempted now, but still stuck
       try {
         const outcome = await finalizeOne(bot, st, key, address, entry, result);
         if (outcome === "sent") done += 1;
@@ -498,7 +528,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
         await chain.sendRaw(signed.rawTx);
       } catch (error) {
         if (!ALREADY_KNOWN.test(String(error?.message))) {
-          if (DEFINITE_REJECTION.test(String(error?.message))) await release(); // the node refused it: nothing was broadcast
+          if (DEFINITE_REJECTION.test(String(error?.message))) { await release(); delete st.pendingCreate; } // the node refused it: nothing was broadcast, the nonce was never taken
           throw error; // anything else is ambiguous: the record stays "sending" and is settled by receipt or nonce
         }
       }
@@ -541,7 +571,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       const balance = await chain.getBalance(address);
       st.balanceWei = balance.toString();
       stage = "finalize";
-      if ((st.finalizeErrorRetryAt || 0) > nowSec()) for (const entry of st.open) alertIfStuck(bot, entry);
+      if ((st.finalizeErrorRetryAt || 0) > nowSec()) for (const entry of [...st.open]) await alertIfStuckChecked(bot, st, entry, result);
       if ((st.finalizeErrorRetryAt || 0) <= nowSec()) {
         try {
           await finalizeEnded(bot, st, key, address, result);
