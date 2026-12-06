@@ -421,13 +421,13 @@ test("chain-closed auction whose record update fails: removed from open anyway, 
   const state = env.progress().bots["bot-1"];
   assert.equal(state.open.some((entry) => entry.address === first), false, "the chain says closed: never kept in open");
   assert.equal(state.errors, 0);
-  assert.deepEqual(state.unmarked, [{ item: 1, seq: 1 }]);
+  assert.deepEqual(state.unmarked.map(({ item, seq, fails }) => ({ item, seq, fails })), [{ item: 1, seq: 1, fails: 1 }]);
   const failure = env.events().find((e) => e.stage === "mark_done");
   assert.deepEqual([failure.code, failure.errorName, failure.httpStatus], ["store_validation", "ValidationException", 400]);
   assert.equal(env.logs.join("\n").includes("SECRET-AWS-MESSAGE"), false, "the error message is never logged");
   assert.equal(env.events().some((e) => e.event === "seller_paused"), false);
   env.flags.failRecordUpdates = null;
-  env.advance(60); env.seen(2);
+  env.advance(61); env.seen(2);
   await env.run();
   assert.equal(env.progress().bots["bot-1"].unmarked, undefined, "the late best-effort step marked it");
   assert.equal(env.records().find((r) => r.seq.N === "1").finalized.BOOL, true);
@@ -527,4 +527,45 @@ test("error classes: AWS SDK errors are named, messages never decide for them", 
   assert.equal(classifyError(aws("ProvisionedThroughputExceededException", "slow")), "store");
   assert.equal(classifyError(aws("ConditionalCheckFailedException", "x")), "store");
   assert.equal(classifyError(Object.assign(new Error("TimeoutException in my code"), { name: "TimeoutException" })), "rpc", "without $metadata it is not an SDK error");
+});
+
+// ---- review fixes ----
+test("a closed auction whose record could not be marked is not tracked again by a later run, and its mark is retried with a backoff", async () => {
+  const env = createDynamoEnv();
+  await env.run();
+  const [first] = [...env.chain.state.auctions.keys()];
+  env.chain.state.auctions.get(first).closed = true;
+  env.flags.failRecordUpdates = Object.assign(new Error("x"), { name: "ValidationException", $metadata: { httpStatusCode: 400 } });
+  env.advance(3600); env.seen(2);
+  await env.run();
+  const markErrors = () => env.events().filter((e) => e.stage === "mark_done").length;
+  assert.equal(markErrors(), 1);
+  // the hint is lost (as after a crash): the record is created and not finalized, so takeSlot meets it again
+  const item = env.client.items.get("progress#sellerbots");
+  const lost = JSON.parse(item.data.S);
+  lost.bots["bot-1"].hints = {};
+  item.data.S = JSON.stringify(lost);
+  env.advance(1); env.seen(2);
+  await env.run();
+  assert.equal(env.progress().bots["bot-1"].open.some((entry) => entry.address === first), false, "not re-added by trackOpen");
+  assert.equal(markErrors(), 1, "inside its backoff the mark is not retried");
+  const [mark] = env.progress().bots["bot-1"].unmarked;
+  assert.equal(mark.fails, 1);
+  assert.ok(mark.retryAt > Math.floor(env.clock.ms / 1000));
+  env.advance(120); env.seen(2);
+  await env.run();
+  assert.equal(markErrors(), 2);
+  assert.equal(env.progress().bots["bot-1"].unmarked[0].fails, 2);
+});
+
+test("idle skip: an auction that is still running does not wake the job (no lease, no scan, no secret)", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 1, durationMinutes: 60 })] })] }) });
+  await env.run();
+  assert.equal(env.store.state.progress.bots["bot-1"].open.length, 1);
+  env.advance(60);
+  const result = await env.run();
+  assert.equal(result.status, "idle");
+  env.advance(3600);
+  const later = await env.run();
+  assert.equal(later.finalized, 1, "once it has ended the job runs and finalizes it");
 });

@@ -70,8 +70,14 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   // A bot that only finalizes (stopped or paused) cannot be paused further: after maxErrors failures in a row it waits
   // (1 min, doubling, at most maxFinalizeBackoffSeconds) instead of retrying, and burning gas on a revert, every run.
   const finalizeHeld = (bot) => (stateOf(bot.id).finalizeRetryAt || 0) > nowSec();
-  // Open auctions whose own retry time has come, plus finished auctions whose record still has to be marked.
-  const finalizeDue = (bot) => { const st = stateOf(bot.id); return (st.unmarked || []).length > 0 || st.open.some((entry) => (entry.retryAt || 0) <= nowSec()); };
+  // Open auctions that have ended (by this clock) and whose own retry time has come, plus finished auctions whose record
+  // still has to be marked and whose retry time has come. An auction that is still running is not "due": no run just for it.
+  const finalizeDue = (bot) => {
+    const st = stateOf(bot.id);
+    return (st.unmarked || []).some((mark) => (mark.retryAt || 0) <= nowSec())
+      || st.open.some((entry) => (entry.retryAt || 0) <= nowSec() && nowSec() >= Number(entry.endTime) + cfg.finalizeMarginSeconds);
+  };
+  const backoffSeconds = (fails) => Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (fails - 1));
   const hasLeft = (bot) => bot.items.some((item) => (stateOf(bot.id).hints[hintKey(item)] || 0) < item.quantity);
 
   // a. Idle skip: one config and one progress read, no scan, no secret.
@@ -209,7 +215,8 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   }
 
   async function trackOpen(st, record) {
-    if (record.status === "created" && record.auction && !record.finalized && !st.open.some((entry) => entry.address === record.auction)) {
+    // (an auction the chain closed whose record is still waiting to be marked must not come back)
+    if (record.status === "created" && record.auction && !record.finalized && !(st.unmarked || []).some((mark) => mark.item === record.item && mark.seq === record.seq) && !st.open.some((entry) => entry.address === record.auction)) {
       st.open.push({ item: record.item, seq: record.seq, address: record.auction, endTime: record.endTime });
     }
   }
@@ -223,7 +230,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     } catch (error) {
       event("seller_error", { bot: bot.id, stage: "mark_done", code: classifyError(error), auction: entry.address, ...describeError(error) });
       st.unmarked = st.unmarked || [];
-      if (!st.unmarked.some((mark) => mark.item === entry.item && mark.seq === entry.seq) && st.unmarked.length < 100) st.unmarked.push({ item: entry.item, seq: entry.seq });
+      if (!st.unmarked.some((mark) => mark.item === entry.item && mark.seq === entry.seq) && st.unmarked.length < 100) st.unmarked.push({ item: entry.item, seq: entry.seq, fails: 1, retryAt: nowSec() + backoffSeconds(1) });
     }
   }
 
@@ -231,7 +238,10 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     if (!st.unmarked?.length) return;
     const left = [];
     for (const mark of st.unmarked) {
+      if ((mark.retryAt || 0) > nowSec()) { left.push(mark); continue; }
       try { await store.updateRecord(bot.id, mark.item, mark.seq, { finalized: true }); } catch (error) {
+        mark.fails = (mark.fails || 0) + 1;
+        mark.retryAt = nowSec() + backoffSeconds(mark.fails);
         left.push(mark);
         event("seller_error", { bot: bot.id, stage: "mark_done", code: classifyError(error), ...describeError(error) });
       }
@@ -278,7 +288,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
         if (ALREADY_FINALIZED.test(String(error?.message)) && (await chain.getAuction(entry.address).catch(() => ({}))).closed === true) { await closeEntry(bot, st, entry); continue; }
         done += 1; // an attempt was made: it counts toward the per-run cap
         entry.fails = (entry.fails || 0) + 1;
-        entry.retryAt = nowSec() + Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (entry.fails - 1));
+        entry.retryAt = nowSec() + backoffSeconds(entry.fails);
         event("seller_error", { bot: bot.id, stage: "finalize", code, auction: entry.address, consecutive: entry.fails, ...describeError(error) });
         // Never dropped: the funds of an ended auction stay locked until somebody finalizes it, so an admin has to look.
         if (entry.fails >= cfg.finalizeStuckAfter) event("seller_finalize_stuck", { bot: bot.id, auction: entry.address, failures: entry.fails, code, ...describeError(error) });

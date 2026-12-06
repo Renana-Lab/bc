@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 // Like the real service: a name/value placeholder that no expression uses, an undefined one, or an empty map is a ValidationException.
 const validationError = (text) => Object.assign(new Error(text), { name: "ValidationException", $metadata: { httpStatusCode: 400 } });
+const RESERVED = new Set(["STATUS", "TOTAL", "DATA", "NAME", "COUNT", "TIMESTAMP", "HASH", "SIZE", "TYPE", "VALUE", "VALUES", "KEY"]);
 const assertPlaceholders = (input) => {
   const text = [input.ConditionExpression, input.UpdateExpression, input.FilterExpression, input.ProjectionExpression, input.KeyConditionExpression].filter(Boolean).join(" ");
   for (const [map, prefix] of [[input.ExpressionAttributeNames, "#"], [input.ExpressionAttributeValues, ":"]]) {
@@ -11,6 +12,9 @@ const assertPlaceholders = (input) => {
       if (!(text.match(/[#:][A-Za-z0-9_]+/g) || []).includes(placeholder)) throw validationError(`Value provided in ExpressionAttribute${prefix === "#" ? "Names" : "Values"} unused in expressions: keys: {${placeholder}}`);
     }
   }
+  // A reserved word used as a bare attribute name (it must go through a #placeholder) is a ValidationException too.
+  const bare = text.replace(/[#:][A-Za-z0-9_]+/g, " ").match(/(?<![\w.])[A-Za-z_][A-Za-z0-9_]*(?![\w(])/g) || [];
+  for (const word of bare) if (RESERVED.has(word.toUpperCase())) throw validationError(`Attribute name is a reserved keyword; reserved keyword: ${word}`);
   const defined = new Set([...Object.keys(input.ExpressionAttributeNames || {}), ...Object.keys(input.ExpressionAttributeValues || {})]);
   for (const used of text.match(/[#:][A-Za-z0-9_]+/g) || []) if (!defined.has(used)) throw validationError(`An expression attribute placeholder is not defined: ${used}`);
 };

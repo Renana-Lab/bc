@@ -82,3 +82,11 @@ test("the fake DynamoDB is as strict as the real one about placeholders", async 
   await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: {}, ExpressionAttributeValues: values })), { name: "ValidationException" });
   await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: undefined, ExpressionAttributeValues: values })), { name: "ValidationException" });
 });
+
+test("the fake DynamoDB rejects a reserved word used as a bare attribute name", async () => {
+  const { UpdateItemCommand } = require("@aws-sdk/client-dynamodb");
+  const client = fakeDynamo();
+  client.items.set("x", { pk: { S: "x" } });
+  const base = { TableName: "T", Key: { pk: { S: "x" } }, ExpressionAttributeValues: { ":v": { S: "1" } } };
+  await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ConditionExpression: "attribute_exists(pk)", UpdateExpression: "SET status = :v" })), { name: "ValidationException" });
+});
