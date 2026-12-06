@@ -283,8 +283,8 @@ const policy = (statement) => ({ PolicyName: "inline", PolicyDocument: { Version
         Type: "AWS::Lambda::Permission",
         Properties: { Action: "lambda:InvokeFunction", FunctionName: { Ref: "SellerJobFunction" }, Principal: "events.amazonaws.com", SourceArn: { "Fn::GetAtt": ["SellerSchedule", "Arn"] } },
       },
-      // An ended auction that cannot be finalized (seller_finalize_stuck) (an in-flight finalize replaced several times, or unmined for 20 minutes, is the same event): both log
-      // lines are matched as plain terms (the Lambda text log format puts a prefix before the JSON), counted, and alarmed to the same topic.
+      // An ended auction that cannot be finalized (seller_finalize_stuck; also an in-flight finalize replaced several times or unmined
+      // for 20 minutes): the log line is matched as a plain term (the Lambda text log format puts a prefix before the JSON), counted, and alarmed to the same topic.
       SellerFinalizeStuckFilter: {
         Type: "AWS::Logs::MetricFilter",
         Properties: {

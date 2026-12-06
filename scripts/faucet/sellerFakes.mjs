@@ -53,7 +53,7 @@ export const createFakeChain = ({ sapphire = true } = {}) => {
     sendRaw: async (raw) => {
       if (state.sendFailure) { const { when, error } = state.sendFailure; state.sendFailure = null; if (when === "before") throw new Error(error); state.pendingError = error; }
       const tx = state.signed.get(raw);
-      // Like a node: a used nonce is refused, and a transaction with the same nonce replaces the pending one only for >= 10% more gas.
+      // Like a node: a used nonce is refused, and a transaction with the same nonce replaces the pending one only for a strictly higher gas price (Sapphire) or >= 10% more (geth-like).
       if (tx.nonce < nonceOf(tx.from)) throw new Error("nonce too low");
       if (tx.gasPrice < state.minGasPrice) throw new Error("gas price too low");
       for (const other of [...state.mempool.values()]) {
