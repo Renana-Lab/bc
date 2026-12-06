@@ -1,9 +1,10 @@
 // Test doubles for the seller job: an in-memory chain with a mempool, receipts and nonces, plus config helpers.
 import { createRequire } from "node:module";
 import { Wallet, keccak256, toUtf8Bytes } from "ethers";
+import { fakeDynamo } from "./fakeDynamo.mjs";
 
 const require = createRequire(import.meta.url);
-const { createMemorySellerStore } = require("../../infrastructure/faucet/sellerStore.js");
+const { createMemorySellerStore, createDynamoSellerStore } = require("../../infrastructure/faucet/sellerStore.js");
 
 export const NOW = 1_700_000_000_000;
 export const PAYLOAD = "TOP-SECRET-PAYLOAD-7f3a91c2-do-not-leak";
@@ -106,4 +107,40 @@ export const createEnv = ({ config = makeConfig(), participants = 2 } = {}) => {
     setConfig: (next) => { store.state.config = structuredClone(next); store.state.version += 1; },
   };
   return env;
+};
+
+// The same job against the REAL DynamoDB store code on the strict fake client (rejects unused/undefined placeholders).
+// `failRecordUpdates` makes the UpdateItem that sets `finalized` on a seller record fail (the rest of the table keeps working).
+export const createDynamoEnv = ({ config = makeConfig(), participants = 2 } = {}) => {
+  const { runSellerJob } = require("../../infrastructure/faucet/sellerJob.js");
+  const client = fakeDynamo({ pageSize: 50 });
+  const flags = { failRecordUpdates: null };
+  const send = client.send.bind(client);
+  client.send = async (command) => {
+    if (flags.failRecordUpdates && command.constructor.name === "UpdateItemCommand" && String(command.input.Key.pk.S).startsWith("sellerbot#") && Object.values(command.input.ExpressionAttributeNames || {}).includes("finalized")) throw flags.failRecordUpdates;
+    return send(command);
+  };
+  const store = createDynamoSellerStore({ table: "T", client });
+  const chain = createFakeChain();
+  const clock = { ms: NOW };
+  chain.state.chainNow = () => clock.ms;
+  const logs = [];
+  client.items.set("config#sellerbots", { pk: { S: "config#sellerbots" }, data: { S: JSON.stringify(config) }, version: { N: "1" } });
+  const seen = (n) => {
+    for (const key of [...client.items.keys()]) if (key.startsWith("sweep#")) client.items.delete(key);
+    for (let i = 0; i < n; i += 1) { const address = `0x${(i + 1).toString(16).padStart(40, "0")}`; client.items.set(`sweep#${address}`, { pk: { S: `sweep#${address}` }, lastSeen: { N: String(Math.floor(clock.ms / 1000) - 30) } }); }
+  };
+  seen(participants);
+  return {
+    store, client, chain, clock, logs, flags, seen,
+    events: () => logs.map((line) => JSON.parse(line)),
+    run: () => runSellerJob({
+      store, chain, now: () => clock.ms, log: (line) => logs.push(line),
+      getSecret: async () => ({ bots: Object.entries(KEYS).map(([id, privateKey]) => ({ id, privateKey })) }),
+      settings: { sleep: async () => { clock.ms += 1000; } },
+    }),
+    advance: (seconds) => { clock.ms += seconds * 1000; },
+    progress: () => JSON.parse(client.items.get("progress#sellerbots").data.S),
+    records: () => [...client.items.entries()].filter(([key]) => key.startsWith("sellerbot#")).map(([, item]) => item),
+  };
 };

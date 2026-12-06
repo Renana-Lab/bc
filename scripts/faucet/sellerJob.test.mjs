@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { ADDRESS, KEYS, NOW, PAYLOAD, createEnv, makeBot, makeConfig, makeItem } from "./sellerFakes.mjs";
+import { ADDRESS, KEYS, NOW, PAYLOAD, createDynamoEnv, createEnv, makeBot, makeConfig, makeItem } from "./sellerFakes.mjs";
 
 const require = createRequire(import.meta.url);
 const { classifyError } = require("../../infrastructure/faucet/sellerJob.js");
@@ -358,30 +358,173 @@ test("the progress item is read again under the lease (no stale overwrite of ano
   assert.equal(env.store.state.progress.bots["bot-1"].lastCreateAt, Math.floor(env.clock.ms / 1000) - 5);
 });
 
-test("a finalize-only bot that keeps failing backs off (doubling, capped) instead of retrying every run", async () => {
+test("a finalize-only bot that cannot read its balance backs off (doubling, capped) instead of retrying every run", async () => {
   const env = createEnv({ config: makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 5, durationMinutes: 1 })] })] }) });
   await env.run();
   const stopped = structuredClone(env.store.state.config);
   stopped.bots[0].running = false;
   env.setConfig(stopped);
-  env.chain.state.finalizeRevert = true;
+  env.chain.state.rpcFailure = true;
+  let reads = 0;
+  const getBalance = env.chain.getBalance;
+  env.chain.getBalance = async (...args) => { reads += 1; return getBalance(...args); };
   env.advance(120);
   for (let i = 0; i < 3; i += 1) { await env.run(); env.advance(1); }
-  assert.equal(env.chain.state.finalizeReverts, 3);
+  assert.equal(reads, 3);
   const backoff = env.events().filter((e) => e.event === "seller_finalize_backoff");
   assert.equal(backoff.length, 1);
   assert.equal(backoff[0].waitSeconds, 60);
   const held = await env.run();
-  assert.equal(held.status, "idle", "held: no lease, no transaction");
-  assert.equal(env.chain.state.finalizeReverts, 3);
+  assert.equal(held.status, "idle", "held: no lease, no work");
+  assert.equal(reads, 3);
   env.advance(60);
   await env.run();
-  assert.equal(env.chain.state.finalizeReverts, 4);
+  assert.equal(reads, 4);
   assert.equal(env.events().filter((e) => e.event === "seller_finalize_backoff").at(-1).waitSeconds, 120, "the wait doubles");
-  env.chain.state.finalizeRevert = false;
+  env.chain.state.rpcFailure = false;
   env.advance(120);
   const recovered = await env.run();
   assert.equal(recovered.finalized, 1);
   assert.equal(env.store.state.progress.bots["bot-1"].errors, 0);
   assert.equal(env.store.state.progress.bots["bot-1"].finalizeRetryAt, undefined);
+});
+
+// ---- finalize failures never stop creating, never pause the bot, never affect other auctions ----
+const busyBot = (over = {}) => makeBot({ maxConcurrentOpen: 5, spacingSeconds: 30, items: [makeItem({ quantity: 5, durationMinutes: 1 })], ...over });
+const botState = (env) => env.store.state.progress.bots["bot-1"];
+
+test("DynamoDB: an auction the chain already closed is removed, its record marked finalized, and create still runs in the same run", async () => {
+  const env = createDynamoEnv();
+  await env.run();
+  const [first] = [...env.chain.state.auctions.keys()];
+  env.chain.state.auctions.get(first).closed = true;
+  env.advance(3600); env.seen(2);
+  const result = await env.run();
+  assert.equal(result.errors, 0);
+  assert.equal(result.created, 1, "creation was not skipped");
+  assert.equal(env.chain.state.finalizeTxs, 0);
+  assert.equal(env.progress().bots["bot-1"].open.some((entry) => entry.address === first), false);
+  assert.equal(env.records().filter((r) => r.finalized?.BOOL === true).length, 1);
+  assert.equal(env.events().some((e) => e.event === "seller_error"), false);
+});
+
+test("chain-closed auction whose record update fails: removed from open anyway, a new auction is created, the mark is retried later", async () => {
+  const env = createDynamoEnv();
+  await env.run();
+  const [first] = [...env.chain.state.auctions.keys()];
+  env.chain.state.auctions.get(first).closed = true;
+  env.flags.failRecordUpdates = Object.assign(new Error("SECRET-AWS-MESSAGE with the payload"), { name: "ValidationException", $metadata: { httpStatusCode: 400 } });
+  env.advance(3600); env.seen(2);
+  const result = await env.run();
+  assert.equal(result.created, 1, "a new auction was created in the same run");
+  assert.equal(result.errors, 0, "a store failure is not counted");
+  const state = env.progress().bots["bot-1"];
+  assert.equal(state.open.some((entry) => entry.address === first), false, "the chain says closed: never kept in open");
+  assert.equal(state.errors, 0);
+  assert.deepEqual(state.unmarked, [{ item: 1, seq: 1 }]);
+  const failure = env.events().find((e) => e.stage === "mark_done");
+  assert.deepEqual([failure.code, failure.errorName, failure.httpStatus], ["store_validation", "ValidationException", 400]);
+  assert.equal(env.logs.join("\n").includes("SECRET-AWS-MESSAGE"), false, "the error message is never logged");
+  assert.equal(env.events().some((e) => e.event === "seller_paused"), false);
+  env.flags.failRecordUpdates = null;
+  env.advance(60); env.seen(2);
+  await env.run();
+  assert.equal(env.progress().bots["bot-1"].unmarked, undefined, "the late best-effort step marked it");
+  assert.equal(env.records().find((r) => r.seq.N === "1").finalized.BOOL, true);
+});
+
+test("one failing auction does not block the others: the rest is finalized and create still runs", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run(); env.advance(31); await env.run();
+  const [bad, good] = [...env.chain.state.auctions.keys()];
+  const getAuction = env.chain.getAuction;
+  env.chain.getAuction = async (address) => { if (address === bad) throw new Error("ECONNRESET secret"); return getAuction(address); };
+  env.advance(300); env.seen(2);
+  const result = await env.run();
+  assert.equal(result.finalized, 1);
+  assert.equal(env.chain.state.auctions.get(good).closed, true);
+  assert.equal(result.created, 1, "create was not skipped");
+  assert.equal(result.errors, 0, "not counted");
+  const st = botState(env);
+  const entry = st.open.find((open) => open.address === bad);
+  assert.equal(entry.fails, 1);
+  assert.ok(entry.retryAt > Math.floor(env.clock.ms / 1000));
+  assert.equal(st.errors, 0);
+  assert.equal(env.store.state.config.bots[0].running, true);
+  const error = env.events().find((e) => e.event === "seller_error" && e.stage === "finalize");
+  assert.deepEqual([error.auction, error.code, error.errorName], [bad, "rpc", "Error"]);
+});
+
+test("ended but not closed: retried with doubling backoff, create still runs, stuck event after N failures, never dropped or paused", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  const [first] = [...env.chain.state.auctions.keys()];
+  env.chain.state.finalizeRevert = true;
+  env.advance(120); env.seen(2);
+  const run1 = await env.run();
+  assert.equal(run1.created, 1, "create ran although finalize reverted");
+  assert.equal(run1.errors, 0);
+  const reverts = () => env.chain.state.finalizeReverts;
+  assert.equal(reverts(), 1);
+  env.advance(30); env.seen(2);
+  await env.run();
+  assert.equal(reverts(), 1, "inside its backoff the entry is not retried");
+  const waits = [];
+  for (let i = 2; i <= 5; i += 1) {
+    const entry = botState(env).open.find((open) => open.address === first);
+    waits.push(entry.retryAt - Math.floor(env.clock.ms / 1000));
+    env.advance(1000); env.seen(2);
+    const before = reverts();
+    await env.run();
+    assert.ok(reverts() > before, `attempt ${i} was made once the backoff passed`);
+    assert.equal(botState(env).open.find((open) => open.address === first).fails, i);
+  }
+  assert.ok(waits[0] > 0 && waits.every((wait, index) => index === 0 || wait > waits[index - 1]), "the wait grows");
+  const stuck = env.events().filter((e) => e.event === "seller_finalize_stuck" && e.auction === first);
+  assert.equal(stuck.length, 1, "emitted once the threshold (5) is reached");
+  assert.deepEqual([stuck[0].bot, stuck[0].errorName], ["bot-1", "Error"]);
+  assert.equal(env.store.state.config.bots[0].running, true, "never paused");
+  assert.equal(botState(env).errors, 0);
+  assert.equal(env.events().some((e) => e.event === "seller_paused"), false);
+  env.chain.state.finalizeRevert = false;
+  env.advance(1000); env.seen(2);
+  await env.run();
+  assert.equal(env.chain.state.auctions.get(first).closed, true, "finally finalized: it was never dropped");
+  assert.equal(botState(env).open.some((open) => open.address === first), false);
+});
+
+test("insufficient funds while finalizing still counts and skips create (the bot cannot transact)", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  env.advance(120); env.seen(2);
+  env.chain.state.sendFailure = { when: "before", error: "insufficient funds for gas * price + value" };
+  const result = await env.run();
+  assert.equal(result.errors, 1);
+  assert.equal(result.created, 0);
+  assert.equal(botState(env).lastError, "insufficient_funds");
+  const error = env.events().find((e) => e.event === "seller_error");
+  assert.equal(error.stage, "finalize");
+});
+
+test('a revert "Auction already finalized" (someone else was faster) counts as done', async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  const [first] = [...env.chain.state.auctions.keys()];
+  env.advance(120); env.seen(2);
+  const sendRaw = env.chain.sendRaw;
+  env.chain.sendRaw = async (raw) => { env.chain.sendRaw = sendRaw; env.chain.state.auctions.get(first).closed = true; throw new Error("execution reverted: Auction already finalized"); };
+  const result = await env.run();
+  assert.equal(result.errors, 0);
+  assert.equal(result.created, 1);
+  assert.equal(botState(env).open.some((open) => open.address === first), false);
+  assert.equal(env.records().find((r) => r.seq === 1).finalized, true);
+  assert.equal(env.events().some((e) => e.event === "seller_error"), false);
+});
+
+test("error classes: AWS SDK errors are named, messages never decide for them", () => {
+  const aws = (name, message) => Object.assign(new Error(message), { name, $metadata: { httpStatusCode: 400 } });
+  assert.equal(classifyError(aws("ValidationException", "nonce insufficient funds revert")), "store_validation");
+  assert.equal(classifyError(aws("ProvisionedThroughputExceededException", "slow")), "store");
+  assert.equal(classifyError(aws("ConditionalCheckFailedException", "x")), "store");
+  assert.equal(classifyError(Object.assign(new Error("TimeoutException in my code"), { name: "TimeoutException" })), "rpc", "without $metadata it is not an SDK error");
 });

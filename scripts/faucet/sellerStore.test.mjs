@@ -2,65 +2,11 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { fakeDynamo } from "./fakeDynamo.mjs";
 
 const require = createRequire(import.meta.url);
 const { createDynamoSellerStore } = require("../../infrastructure/faucet/sellerStore.js");
 
-const conditionFailed = () => Object.assign(new Error("conditional"), { name: "ConditionalCheckFailedException" });
-const fakeDynamo = ({ pageSize = 2 } = {}) => {
-  const items = new Map();
-  const commands = [];
-  return {
-    items, commands,
-    async send(command) {
-      const name = command.constructor.name;
-      const input = command.input;
-      commands.push({ name, input });
-      const key = input.Key?.pk?.S ?? input.Item?.pk?.S;
-      const values = input.ExpressionAttributeValues || {};
-      if (name === "GetItemCommand") return { Item: items.get(key) };
-      if (name === "PutItemCommand") {
-        const condition = input.ConditionExpression || "";
-        const old = items.get(key);
-        if (condition === "attribute_not_exists(pk)" && old) throw conditionFailed();
-        if (condition === "version = :v" && Number(old?.version?.N) !== Number(values[":v"].N)) throw conditionFailed();
-        if (condition.startsWith("attribute_not_exists(pk) OR leaseUntil") && old && !(Number(old.leaseUntil.N) < Number(values[":now"].N))) throw conditionFailed();
-        items.set(key, structuredClone(input.Item));
-        return {};
-      }
-      if (name === "UpdateItemCommand") {
-        const old = items.get(key);
-        const condition = input.ConditionExpression || "";
-        if (condition === "holder = :h") { if (old?.holder?.S !== values[":h"].S) throw conditionFailed(); old.leaseUntil = values[":zero"]; return {}; }
-        if (condition === "#st = :expect") { if (old?.status?.S !== values[":expect"].S) throw conditionFailed(); }
-        else if (condition === "attribute_exists(pk)") { if (!old) throw conditionFailed(); }
-        else if (condition.includes("#t <= :room")) {
-          if (old && !(Number(old.total.N) <= Number(values[":room"].N))) throw conditionFailed();
-          const total = BigInt(old?.total?.N || 0) + BigInt(values[":amount"].N);
-          items.set(key, { ...(old || { pk: { S: key } }), total: { N: total.toString() } });
-          return {};
-        } else if (input.UpdateExpression.startsWith("ADD")) {
-          old.total = { N: (BigInt(old.total.N) + BigInt(values[":minus"].N)).toString() };
-          return {};
-        }
-        for (const match of input.UpdateExpression.replace(/^SET /, "").split(", ")) {
-          const [n, v] = match.split(" = ");
-          old[input.ExpressionAttributeNames[n]] = values[v];
-        }
-        return {};
-      }
-      if (name === "ScanCommand") {
-        assert.equal(input.FilterExpression, "begins_with(pk, :prefix) AND lastSeen >= :since");
-        assert.equal(input.ProjectionExpression, "pk, lastSeen");
-        const all = [...items.values()].filter((item) => item.pk.S.startsWith("sweep#") && Number(item.lastSeen?.N) >= Number(values[":since"].N));
-        const start = Number(input.ExclusiveStartKey?.i || 0);
-        const page = all.slice(start, start + pageSize);
-        return { Items: page.map((item) => ({ pk: item.pk, lastSeen: item.lastSeen })), LastEvaluatedKey: start + pageSize < all.length ? { i: start + pageSize } : undefined };
-      }
-      throw new Error(`unexpected ${name}`);
-    },
-  };
-};
 const sweep = (address, lastSeen) => ({ pk: { S: `sweep#${address}` }, lastSeen: { N: String(lastSeen) }, status: { S: "armed" } });
 
 test("presence count: window boundary, bot exclusion, non-sweep items ignored, paginated", async () => {
@@ -109,4 +55,30 @@ test("config: optimistic version; lease: one holder until expiry; funding: per-d
   assert.equal(await store.addFunding("2026-01-01", 1n, 10n), false);
   await store.refundFunding("2026-01-01", 5n);
   assert.equal(await store.addFunding("2026-01-01", 5n, 10n), true);
+});
+
+test("updateRecord without expectStatus sends no unused #st placeholder (regression: finalized:true was a ValidationException)", async () => {
+  const client = fakeDynamo();
+  const store = createDynamoSellerStore({ table: "T", client });
+  await store.createRecord({ botId: "bot-1", item: 1, seq: 1, status: "created", createdAt: 5 });
+  assert.equal(await store.updateRecord("bot-1", 1, 1, { finalized: true }), true);
+  assert.equal((await store.getRecord("bot-1", 1, 1)).finalized, true);
+  const update = client.commands.filter((c) => c.name === "UpdateItemCommand").at(-1).input;
+  assert.equal(update.ConditionExpression, "attribute_exists(pk)");
+  assert.equal(Object.values(update.ExpressionAttributeNames).includes("status"), false);
+  assert.equal(await store.updateRecord("bot-1", 1, 99, { finalized: true }), false, "a missing record is a lost condition, not an error");
+});
+
+test("the fake DynamoDB is as strict as the real one about placeholders", async () => {
+  const { UpdateItemCommand } = require("@aws-sdk/client-dynamodb");
+  const client = fakeDynamo();
+  const base = { TableName: "T", Key: { pk: { S: "x" } }, ConditionExpression: "attribute_exists(pk)", UpdateExpression: "SET #f0 = :v0" };
+  const names = { "#f0": "a" };
+  const values = { ":v0": { S: "1" } };
+  client.items.set("x", { pk: { S: "x" } });
+  await client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: names, ExpressionAttributeValues: values }));
+  await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: { ...names, "#st": "status" }, ExpressionAttributeValues: values })), { name: "ValidationException" });
+  await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: names, ExpressionAttributeValues: { ...values, ":unused": { S: "2" } } })), { name: "ValidationException" });
+  await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: {}, ExpressionAttributeValues: values })), { name: "ValidationException" });
+  await assert.rejects(() => client.send(new UpdateItemCommand({ ...base, ExpressionAttributeNames: undefined, ExpressionAttributeValues: values })), { name: "ValidationException" });
 });
