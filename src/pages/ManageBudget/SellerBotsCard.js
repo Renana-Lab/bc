@@ -242,6 +242,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
                     </Typography>
                     {low ? <Chip size="small" color="warning" label="Low balance" data-testid={`low-balance-${bot.id}`} /> : null}
                     <Typography variant="body2" color="text.secondary">Open auctions: {view.openAuctions ?? 0}</Typography>
+                    {view.finalizeStuck > 0 ? <Chip size="small" color="warning" label={`Stuck finalizing: ${view.finalizeStuck}`} data-testid={`finalize-stuck-${bot.id}`} /> : null}
                   </Box>
                   {view.address ? <Typography sx={mono}>{view.address}</Typography> : null}
                   {view.lastError ? <Typography variant="body2" color="error" data-testid={`last-error-${bot.id}`}>Last error: {view.lastError}{bot.running ? "" : " (paused)"}</Typography> : null}

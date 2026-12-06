@@ -99,6 +99,20 @@ describe("states", () => {
     expect(screen.getByTestId("last-error-bot-1").textContent).toMatch(/Last error: rpc \(paused\)/);
   });
 
+  test("shows how many auctions are stuck finalizing, and nothing when none are", async () => {
+    const state = serverState();
+    state.config.bots[0].finalizeStuck = 2;
+    render_(makeDeps(state));
+    await loadWithPassword();
+    expect(screen.getByTestId("finalize-stuck-bot-1").textContent).toBe("Stuck finalizing: 2");
+  });
+
+  test("no stuck chip when nothing is stuck", async () => {
+    render_(makeDeps(serverState()));
+    await loadWithPassword();
+    expect(screen.queryByTestId("finalize-stuck-bot-1")).toBeNull();
+  });
+
   test("a wrong password shows the server message", async () => {
     const deps = makeDeps();
     deps.fetchSellerBots.mockRejectedValue(Object.assign(new Error("Wrong password."), { code: "unauthorized" }));
