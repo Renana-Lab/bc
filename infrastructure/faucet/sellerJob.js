@@ -14,13 +14,16 @@
 const { minBalanceWei } = require("./sellerConfig");
 
 const DEFAULTS = {
-  budgetMs: 100_000, leaseSeconds: 150, maxFinalizePerRun: 3, receiptWaitMs: 40_000, pollMs: 1500, maxErrors: 3, maxFinalizeBackoffSeconds: 3600,
+  budgetMs: 100_000, leaseSeconds: 150, maxFinalizePerRun: 3, receiptWaitMs: 40_000, pollMs: 1500, maxErrors: 3, maxFinalizeBackoffSeconds: 3600, finalizeStuckAfter: 5,
   createGas: 3_000_000n, finalizeGas: 600_000n, absentSeconds: 300, finalizeMarginSeconds: 5,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
 const classifyError = (error) => {
   if (typeof error?.sellerCode === "string") return error.sellerCode;
+  // AWS SDK errors are classified by name BEFORE the message is looked at (a validation message can mention anything).
+  if (error?.name === "ValidationException") return "store_validation";
+  if (typeof error?.name === "string" && error.name.endsWith("Exception") && error.$metadata) return "store";
   const text = `${error?.code || ""} ${error?.message || ""}`;
   if (/insufficient funds|insufficient balance/i.test(text)) return "insufficient_funds";
   if (/nonce/i.test(text)) return "nonce";
@@ -28,8 +31,18 @@ const classifyError = (error) => {
   if (/timeout|ETIMEDOUT|ECONN|ENOTFOUND|network|SERVER_ERROR|fetch|socket/i.test(text)) return "rpc";
   return "unknown";
 };
+// Safe diagnostics for seller_error events: the error class name and the AWS HTTP status. Never the message or any payload.
+const describeError = (error) => {
+  const out = {};
+  if (typeof error?.name === "string" && /^[A-Za-z0-9_.]{1,64}$/.test(error.name)) out.errorName = error.name;
+  if (Number.isInteger(error?.$metadata?.httpStatusCode)) out.httpStatus = error.$metadata.httpStatusCode;
+  return out;
+};
+// Only these finalize errors say the bot cannot transact at all, so they (and only they) still count toward pausing it.
+const BOT_WIDE = new Set(["insufficient_funds", "nonce"]);
 const coded = (code) => Object.assign(new Error(code), { sellerCode: code });
 const DEFINITE_REJECTION = /insufficient funds|nonce too low|underpriced|exceeds block gas|invalid sender|intrinsic gas/i;
+const ALREADY_FINALIZED = /auction already finalized/i;
 const ALREADY_KNOWN = /already known|known transaction|already imported/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 
@@ -45,8 +58,8 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   try {
     stored = await store.getConfig();
     progress = (await store.getProgress()) || {};
-  } catch {
-    event("seller_error", { stage: "read_config", code: "store" });
+  } catch (error) {
+    event("seller_error", { stage: "read_config", code: "store", ...describeError(error) });
     return { status: "error" };
   }
   const config = stored?.config;
@@ -57,6 +70,14 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   // A bot that only finalizes (stopped or paused) cannot be paused further: after maxErrors failures in a row it waits
   // (1 min, doubling, at most maxFinalizeBackoffSeconds) instead of retrying, and burning gas on a revert, every run.
   const finalizeHeld = (bot) => (stateOf(bot.id).finalizeRetryAt || 0) > nowSec();
+  // Open auctions that have ended (by this clock) and whose own retry time has come, plus finished auctions whose record
+  // still has to be marked and whose retry time has come. An auction that is still running is not "due": no run just for it.
+  const finalizeDue = (bot) => {
+    const st = stateOf(bot.id);
+    return (st.unmarked || []).some((mark) => (mark.retryAt || 0) <= nowSec())
+      || st.open.some((entry) => (entry.retryAt || 0) <= nowSec() && nowSec() >= Number(entry.endTime) + cfg.finalizeMarginSeconds);
+  };
+  const backoffSeconds = (fails) => Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (fails - 1));
   const hasLeft = (bot) => bot.items.some((item) => (stateOf(bot.id).hints[hintKey(item)] || 0) < item.quantity);
 
   // a. Idle skip: one config and one progress read, no scan, no secret.
@@ -68,7 +89,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   const plan = () => {
     creators = config?.enabled === true ? (config.bots || []).filter((bot) => bot.running === true) : [];
     needCreate = creators.some(hasLeft);
-    needFinalize = (config?.bots || []).some((bot) => stateOf(bot.id).open.length > 0 && (creators.includes(bot) || !finalizeHeld(bot)));
+    needFinalize = (config?.bots || []).some((bot) => finalizeDue(bot) && (creators.includes(bot) || !finalizeHeld(bot)));
   };
   plan();
   if (!needCreate && !needFinalize) {
@@ -84,8 +105,8 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   try {
     try {
       progress = normalize(await store.getProgress());
-    } catch {
-      event("seller_error", { stage: "read_progress", code: "store" });
+    } catch (error) {
+      event("seller_error", { stage: "read_progress", code: "store", ...describeError(error) });
       return { status: "error" };
     }
     plan();
@@ -109,7 +130,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     // e. Bots, one after the other: creators, plus stopped/paused bots that still have open auctions (finalize only).
     for (const bot of config.bots || []) {
       const creates = creators.includes(bot);
-      if (!creates && (!stateOf(bot.id).open.length || finalizeHeld(bot))) continue;
+      if (!creates && (!finalizeDue(bot) || finalizeHeld(bot))) continue;
       if (remainingMs() < 5000) { event("seller_time_budget"); break; }
       await processBot(bot, keys[bot.id], addresses[bot.id], active && creates, creates, result);
     }
@@ -129,8 +150,8 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     let count;
     try {
       count = await store.countPresence({ sinceSeconds: nowSec() - config.activeWindowMinutes * 60, exclude });
-    } catch {
-      event("seller_error", { stage: "presence", code: "scan" });
+    } catch (error) {
+      event("seller_error", { stage: "presence", code: "scan", ...describeError(error) });
       return record("unknown", null); // fail closed: an unknown presence never sells
     }
     if (count >= config.minActiveParticipants) { progress.zeroSince = null; return record("active", count); }
@@ -194,36 +215,83 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   }
 
   async function trackOpen(st, record) {
-    if (record.status === "created" && record.auction && !record.finalized && !st.open.some((entry) => entry.address === record.auction)) {
+    // (an auction the chain closed whose record is still waiting to be marked must not come back)
+    if (record.status === "created" && record.auction && !record.finalized && !(st.unmarked || []).some((mark) => mark.item === record.item && mark.seq === record.seq) && !st.open.some((entry) => entry.address === record.auction)) {
       st.open.push({ item: record.item, seq: record.seq, address: record.auction, endTime: record.endTime });
     }
   }
 
+  // The chain is the source of truth: an auction the chain reports as closed leaves st.open at once, whatever happens to its
+  // DynamoDB record. A record that could not be marked is retried later (best effort) from st.unmarked.
+  async function closeEntry(bot, st, entry) {
+    st.open = st.open.filter((open) => open.address !== entry.address);
+    try {
+      await store.updateRecord(bot.id, entry.item, entry.seq, { finalized: true });
+    } catch (error) {
+      event("seller_error", { bot: bot.id, stage: "mark_done", code: classifyError(error), auction: entry.address, ...describeError(error) });
+      st.unmarked = st.unmarked || [];
+      if (!st.unmarked.some((mark) => mark.item === entry.item && mark.seq === entry.seq) && st.unmarked.length < 100) st.unmarked.push({ item: entry.item, seq: entry.seq, fails: 1, retryAt: nowSec() + backoffSeconds(1) });
+    }
+  }
+
+  async function retryUnmarked(bot, st) {
+    if (!st.unmarked?.length) return;
+    const left = [];
+    for (const mark of st.unmarked) {
+      if ((mark.retryAt || 0) > nowSec()) { left.push(mark); continue; }
+      try { await store.updateRecord(bot.id, mark.item, mark.seq, { finalized: true }); } catch (error) {
+        mark.fails = (mark.fails || 0) + 1;
+        mark.retryAt = nowSec() + backoffSeconds(mark.fails);
+        left.push(mark);
+        event("seller_error", { bot: bot.id, stage: "mark_done", code: classifyError(error), ...describeError(error) });
+      }
+    }
+    if (left.length) st.unmarked = left; else delete st.unmarked;
+  }
+
+  // One open auction. Throws only for errors that stop the whole bot (insufficient funds, nonce); everything else is per entry.
+  async function finalizeOne(bot, st, key, address, entry, result) {
+    if ((await chain.getAuction(entry.address)).closed) { await closeEntry(bot, st, entry); return false; }
+    const [nonce, gasPrice] = await Promise.all([chain.getNonce(address, "pending"), chain.getGasPrice()]);
+    const signed = await chain.signFinalize({ key, auction: entry.address, nonce, gasPrice: (gasPrice * 12n) / 10n, gasLimit: cfg.finalizeGas });
+    await chain.sendRaw(signed.rawTx).catch((error) => { if (!ALREADY_KNOWN.test(String(error?.message))) throw error; });
+    const receipt = await waitReceipt(signed.txHash, 30_000);
+    if (receipt?.status === 1 || (await chain.getAuction(entry.address)).closed) {
+      await closeEntry(bot, st, entry);
+      result.finalized += 1;
+      event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: signed.txHash });
+    } else if (receipt) {
+      throw coded("revert");
+    }
+    return true;
+  }
+
   // "Ended" is decided by the chain's clock (the contract checks block.timestamp), never by the Lambda's: a lagging chain
-  // would otherwise revert the call, burn gas and count as an error.
+  // would otherwise revert the call, burn gas and count as an error. Each open auction has its own try/catch and its own
+  // retry backoff, so one bad auction never blocks the others (or the creation of new ones).
   async function finalizeEnded(bot, st, key, address, result) {
+    await retryUnmarked(bot, st);
     let done = 0;
     if (!st.open.length) return;
     const chainNow = Number(await chain.getBlockTimestamp());
     for (const entry of [...st.open]) {
       if (done >= cfg.maxFinalizePerRun || remainingMs() < 15_000) break;
       if (!(chainNow >= Number(entry.endTime) + cfg.finalizeMarginSeconds)) continue;
-      const markDone = async () => {
-        await store.updateRecord(bot.id, entry.item, entry.seq, { finalized: true });
-        st.open = st.open.filter((open) => open.address !== entry.address);
-      };
-      if ((await chain.getAuction(entry.address)).closed) { await markDone(); continue; }
-      const [nonce, gasPrice] = await Promise.all([chain.getNonce(address, "pending"), chain.getGasPrice()]);
-      const signed = await chain.signFinalize({ key, auction: entry.address, nonce, gasPrice: (gasPrice * 12n) / 10n, gasLimit: cfg.finalizeGas });
-      done += 1;
-      await chain.sendRaw(signed.rawTx).catch((error) => { if (!ALREADY_KNOWN.test(String(error?.message))) throw error; });
-      const receipt = await waitReceipt(signed.txHash, 30_000);
-      if (receipt?.status === 1 || (await chain.getAuction(entry.address)).closed) {
-        await markDone();
-        result.finalized += 1;
-        event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: signed.txHash });
-      } else if (receipt) {
-        throw coded("revert");
+      if ((entry.retryAt || 0) > nowSec()) continue;
+      try {
+        if (await finalizeOne(bot, st, key, address, entry, result)) done += 1;
+        delete entry.fails; delete entry.retryAt;
+      } catch (error) {
+        const code = classifyError(error);
+        if (BOT_WIDE.has(code)) throw error;
+        // Someone else finalized it between our read and our transaction: the chain says closed, so it is done.
+        if (ALREADY_FINALIZED.test(String(error?.message)) && (await chain.getAuction(entry.address).catch(() => ({}))).closed === true) { await closeEntry(bot, st, entry); continue; }
+        done += 1; // an attempt was made: it counts toward the per-run cap
+        entry.fails = (entry.fails || 0) + 1;
+        entry.retryAt = nowSec() + backoffSeconds(entry.fails);
+        event("seller_error", { bot: bot.id, stage: "finalize", code, auction: entry.address, consecutive: entry.fails, ...describeError(error) });
+        // Never dropped: the funds of an ended auction stay locked until somebody finalizes it, so an admin has to look.
+        if (entry.fails >= cfg.finalizeStuckAfter) event("seller_finalize_stuck", { bot: bot.id, auction: entry.address, failures: entry.fails, code, ...describeError(error) });
       }
     }
   }
@@ -304,11 +372,11 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   }
 
   // A paused bot's counter starts again at 0, so a bot the admin switches back on gets three fresh attempts.
-  async function countError(bot, st, code, stage, creates) {
+  async function countError(bot, st, code, stage, creates, error) {
     st.errors += 1;
     st.lastError = code;
     result.errors += 1;
-    event("seller_error", { bot: bot.id, stage, code, consecutive: st.errors });
+    event("seller_error", { bot: bot.id, stage, code, consecutive: st.errors, ...describeError(error) });
     if (creates && st.errors >= cfg.maxErrors && (await pause(bot, code))) st.errors = 0;
     else if (!creates && st.errors >= cfg.maxErrors) {
       const waitSeconds = Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (st.errors - cfg.maxErrors));
@@ -319,14 +387,22 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
 
   async function processBot(bot, key, address, active, creates, result) {
     const st = stateOf(bot.id);
-    if (!key) { await countError(bot, st, "no_key", "key", creates); await store.putProgress(progress); return; }
+    if (!key) { await countError(bot, st, "no_key", "key", creates, null); await store.putProgress(progress); return; }
     let stage = "start";
     try {
       stage = "balance";
       const balance = await chain.getBalance(address);
       st.balanceWei = balance.toString();
       stage = "finalize";
-      await finalizeEnded(bot, st, key, address, result);
+      try {
+        await finalizeEnded(bot, st, key, address, result);
+      } catch (error) {
+        // A finalize problem (store, rpc, revert) is logged but never skips creating and never counts toward pausing the bot;
+        // only an error that says the bot cannot transact at all (insufficient funds, nonce) ends the run here like any other.
+        const code = classifyError(error);
+        if (BOT_WIDE.has(code)) throw error;
+        event("seller_error", { bot: bot.id, stage: "finalize", code, ...describeError(error) });
+      }
       if (active) {
         stage = "create";
         const open = st.open.filter((entry) => Number(entry.endTime) > nowSec()).length;
@@ -345,7 +421,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       st.lastError = null;
       delete st.finalizeRetryAt;
     } catch (error) {
-      await countError(bot, st, classifyError(error), stage, creates);
+      await countError(bot, st, classifyError(error), stage, creates, error);
     }
     await store.putProgress(progress);
   }

@@ -92,7 +92,8 @@ const createDynamoSellerStore = ({ table, client } = {}) => {
     },
     // Sets fields, optionally only while the status is `expectStatus`.
     updateRecord(botId, item, seq, fields, expectStatus) {
-      const names = { "#st": "status" };
+      // DynamoDB rejects (ValidationException) a name or value placeholder that no expression uses: #st only with expectStatus.
+      const names = expectStatus ? { "#st": "status" } : {};
       const values = {};
       const sets = [];
       let index = 0;
@@ -103,7 +104,7 @@ const createDynamoSellerStore = ({ table, client } = {}) => {
       return conditional(new sdk.UpdateItemCommand({
         TableName: table, Key: { pk: { S: recordPk(botId, item, seq) } },
         ConditionExpression: expectStatus ? "#st = :expect" : "attribute_exists(pk)", UpdateExpression: `SET ${sets.join(", ")}`,
-        ExpressionAttributeNames: names, ExpressionAttributeValues: Object.keys(values).length ? values : undefined,
+        ExpressionAttributeNames: Object.keys(names).length ? names : undefined, ExpressionAttributeValues: Object.keys(values).length ? values : undefined,
       }));
     },
     // Adds `amountWei` to today's funded total unless that would pass `maxPerDayWei`. Returns false when over the cap.
