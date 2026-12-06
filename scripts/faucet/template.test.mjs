@@ -285,12 +285,26 @@ test("seller monitoring: the monitor gets the public addresses, the alarm uses t
   assert.equal(JSON.stringify(t).includes("privateKey"), false);
 });
 
+test("seller stuck-finalize alerting: log metric filter on the seller log group, alarm >= 1 in 15 minutes to the existing topic", () => {
+  const t = withSeller();
+  const filter = t.Resources.SellerFinalizeStuckFilter.Properties;
+  assert.deepEqual(filter.LogGroupName, { Ref: "SellerJobLogGroup" });
+  assert.ok(filter.FilterPattern.includes("seller_finalize_stuck") && filter.FilterPattern.includes("seller_nonce_gap"));
+  assert.deepEqual(filter.MetricTransformations, [{ MetricNamespace: "BcFaucet", MetricName: "SellerFinalizeStuck", MetricValue: "1", DefaultValue: 0 }]);
+  const alarm = t.Resources.SellerFinalizeStuckAlarm.Properties;
+  assert.deepEqual([alarm.Namespace, alarm.MetricName, alarm.Statistic, alarm.Period, alarm.EvaluationPeriods], ["BcFaucet", "SellerFinalizeStuck", "Sum", 900, 1]);
+  assert.deepEqual([alarm.Threshold, alarm.ComparisonOperator, alarm.TreatMissingData], [1, "GreaterThanOrEqualToThreshold", "notBreaching"]);
+  assert.deepEqual(alarm.AlarmActions, [{ Ref: "AlertTopic" }]);
+  assert.equal(t.Resources.AlertTopic.Type, "AWS::SNS::Topic", "the topic (with the optional alert e-mail) already exists: no new parameter");
+  assert.equal(buildTemplate(baselineOptions).Resources.SellerFinalizeStuckAlarm, undefined, "nothing without seller bots");
+});
+
 test("seller stack parts inherit the faucet's other settings unchanged", () => {
   const { Resources, ...rest } = withSeller();
   const { Resources: baseResources, ...baseRest } = baseline;
   assert.deepEqual(rest, baseRest);
   const changed = Object.keys(Resources).filter((name) => JSON.stringify(Resources[name]) !== JSON.stringify(baseResources[name]));
-  assert.deepEqual(changed.sort(), ["FaucetFunction", "MonitorFunction", "SellerJobEventInvokeConfig", "SellerJobFunction", "SellerJobLogGroup", "SellerJobRole", "SellerLowBalanceAlarm", "SellerSchedule", "SellerSchedulePermission"]);
+  assert.deepEqual(changed.sort(), ["FaucetFunction", "MonitorFunction", "SellerFinalizeStuckAlarm", "SellerFinalizeStuckFilter", "SellerJobEventInvokeConfig", "SellerJobFunction", "SellerJobLogGroup", "SellerJobRole", "SellerLowBalanceAlarm", "SellerSchedule", "SellerSchedulePermission"]);
 });
 
 test("deploy script: --region is required for a real deploy, seller flags are validated, warnings are loud", () => {

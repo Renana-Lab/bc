@@ -279,3 +279,10 @@ test("GET /seller-bots/deployed: public, says only whether seller bots exist, ne
     assert.equal((await t.send("/admin/seller-bots", "GET")).statusCode, deployed ? 200 : 404, "60 probes did not hit the admin rate limit");
   }
 });
+
+test("GET: the status of each bot carries how many auctions are stuck finalizing (0 when none)", async () => {
+  const t = await setup();
+  await t.sellerStore.putProgress({ bots: { "bot-1": { errors: 0, hints: {}, open: [], finalizeStuck: 2 } }, addresses: {} });
+  const view = body(await t.send("/admin/seller-bots", "GET"));
+  assert.deepEqual(view.config.bots.map((bot) => bot.finalizeStuck), [2, 0]);
+});

@@ -840,7 +840,7 @@ const createFaucetHandler = ({ store, getPrivateKey, getRateSalt, getAdminSecret
         version: stored?.version || 0,
         config: { ...view, bots: view.bots.map((bot, index) => ({
           ...bot, address: addresses[bot.id] || null, balanceWei: balances[index], openAuctions: (state(bot.id).open || []).length,
-          lastError: bot.lastError || null, consecutiveErrors: state(bot.id).errors || 0,
+          lastError: bot.lastError || null, consecutiveErrors: state(bot.id).errors || 0, finalizeStuck: Number(state(bot.id).finalizeStuck) || 0,
           items: bot.items.map((item) => ({ ...item, created: state(bot.id).hints?.[`${item.slot}.${item.seqBase}`] || 0 })),
         })) },
         presence: progress.presence || null,

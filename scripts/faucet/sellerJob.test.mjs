@@ -569,3 +569,232 @@ test("idle skip: an auction that is still running does not wake the job (no leas
   const later = await env.run();
   assert.equal(later.finalized, 1, "once it has ended the job runs and finalizes it");
 });
+
+// ---- in-flight finalize: never a second transaction while the first may still be mined, never nonce+1 over an unconfirmed nonce ----
+const oneAuctionBot = () => makeConfig({ bots: [makeBot({ items: [makeItem({ quantity: 1, durationMinutes: 1 })] })] });
+const finalizeTxs = (env) => [...env.chain.state.signed.values()].filter((tx) => tx.kind === "finalize");
+// Creates the auction, lets it end, and runs once with a mempool that does not mine: the finalize is sent but has no receipt.
+const sentButNotMined = async (env) => {
+  await env.run();
+  env.chain.state.autoMine = false;
+  env.advance(120); env.seen(0);
+  await env.run();
+};
+
+test("A(a): no receipt within the wait, mined before the next run: exactly one finalize transaction, the entry is closed", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  const entry = botState(env).open[0];
+  assert.ok(entry.finalizeTx, "the in-flight transaction is remembered");
+  assert.equal(finalizeTxs(env).length, 1);
+  env.chain.mineAll();
+  env.advance(10);
+  const result = await env.run();
+  assert.equal(result.finalized, 1);
+  assert.equal(finalizeTxs(env).length, 1, "no second transaction");
+  assert.equal(botState(env).open.length, 0);
+  assert.equal(env.records()[0].finalized, true);
+});
+
+test("A(b): the first transaction was dropped: after the timeout it is replaced with the SAME nonce and a bumped gas price, never nonce+1", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  const [first] = finalizeTxs(env);
+  env.chain.state.mempool.clear(); // dropped
+  env.advance(100);
+  await env.run();
+  assert.equal(finalizeTxs(env).length, 1, "inside the timeout it only waits");
+  env.chain.state.autoMine = true;
+  env.advance(250);
+  const result = await env.run();
+  const txs = finalizeTxs(env);
+  assert.equal(txs.length, 2);
+  assert.equal(txs[1].nonce, first.nonce, "same nonce");
+  assert.ok(txs[1].gasPrice * 1000n >= first.gasPrice * 1125n, "at least +12.5%");
+  assert.ok([...env.chain.state.signed.values()].every((tx) => tx.nonce <= first.nonce || tx.kind === "create"), "no nonce+1 over the unconfirmed one");
+  assert.equal(result.finalized, 1);
+  assert.equal(env.chain.state.auctions.values().next().value.closed, true);
+  assert.equal(result.errors, 0);
+});
+
+test("A(b2): a stuck (still pending) transaction is replaced in the mempool, the earlier hash is still honoured", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  const [first] = finalizeTxs(env);
+  env.chain.state.autoMine = true;
+  env.advance(400);
+  await env.run();
+  const txs = finalizeTxs(env);
+  assert.equal(txs.length, 2);
+  assert.equal(env.chain.state.mempool.has(first.txHash), false, "replaced, not duplicated");
+  assert.equal(botState(env).open.length, 0);
+});
+
+test("A(c): receipt status 0 with the auction still open: the in-flight record is cleared and the entry retries with backoff", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  env.chain.state.finalizeRevert = true;
+  env.chain.mineAll();
+  env.chain.state.finalizeRevert = false;
+  env.advance(10);
+  const run2 = await env.run();
+  assert.equal(finalizeTxs(env).length, 1, "no new transaction in the same run");
+  const entry = botState(env).open[0];
+  assert.equal(entry.finalizeTx, undefined);
+  assert.equal(entry.fails, 1);
+  assert.ok(entry.retryAt > Math.floor(env.clock.ms / 1000));
+  assert.equal(run2.errors, 0);
+  const reverted = env.events().find((e) => e.event === "seller_finalize_reverted");
+  assert.deepEqual([reverted.status, reverted.nonce, /^0x[0-9a-f]{64}$/.test(reverted.txHash)], [0, 1, true]);
+  env.advance(10);
+  assert.equal((await env.run()).status, "idle", "inside the backoff nothing is sent");
+  env.advance(60);
+  env.chain.state.autoMine = true;
+  const retried = await env.run();
+  assert.equal(retried.finalized, 1);
+  assert.equal(finalizeTxs(env).at(-1).nonce, 2, "a fresh nonce: the reverted one was used");
+});
+
+test("A(d): somebody else closed the auction while our transaction is pending: closed, no new transaction", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  env.chain.state.auctions.values().next().value.closed = true;
+  env.advance(10);
+  const result = await env.run();
+  assert.equal(finalizeTxs(env).length, 1);
+  assert.equal(result.finalized, 0);
+  assert.equal(botState(env).open.length, 0);
+  assert.equal(env.records()[0].finalized, true);
+});
+
+test("A(e): a create after a dropped finalize waits for the nonce, then goes through without a gap", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  env.chain.state.autoMine = false;
+  env.advance(120); env.seen(2);
+  await env.run(); // finalize A (nonce 1) and create B (nonce 2) are sent, nothing is mined
+  assert.equal(finalizeTxs(env).length, 1);
+  env.chain.state.mempool.clear(); // both dropped
+  const signedBefore = env.chain.state.signed.size;
+  env.advance(60); env.seen(2);
+  await env.run();
+  assert.equal(env.chain.state.signed.size, signedBefore, "nothing is signed on the nonce the finalize still owns");
+  assert.ok(env.events().some((e) => e.event === "seller_skip" && e.reason === "finalize_in_flight"));
+  env.chain.state.autoMine = true;
+  env.advance(300); env.seen(2);
+  const result = await env.run();
+  assert.equal(result.errors, 0);
+  assert.equal(result.finalized, 1);
+  assert.equal(result.created, 1, "the create is not stuck");
+  assert.deepEqual(env.chain.state.created.map((tx) => tx.nonce), [0, 2]);
+  assert.equal(env.chain.state.nonces.get(ADDRESS["bot-1"].toLowerCase()), 3, "no gap");
+  assert.equal(env.store.state.config.bots[0].running, true);
+});
+
+test("A(f): the in-flight record survives putProgress and a re-read (strict fake DynamoDB)", async () => {
+  const env = createDynamoEnv({ config: oneAuctionBot() });
+  await env.run();
+  env.chain.state.autoMine = false;
+  env.advance(120); env.seen(0);
+  await env.run();
+  const [entry] = env.progress().bots["bot-1"].open;
+  assert.match(entry.finalizeTx.hash, /^0x[0-9a-f]{64}$/);
+  assert.deepEqual([entry.finalizeTx.nonce, typeof entry.finalizeTx.sentAt, typeof entry.finalizeTx.gasPrice], [1, "number", "string"]);
+  env.chain.mineAll();
+  env.advance(10);
+  const result = await env.run();
+  assert.equal(result.finalized, 1);
+  assert.equal([...env.chain.state.signed.values()].filter((tx) => tx.kind === "finalize").length, 1);
+  assert.equal(env.progress().bots["bot-1"].open.length, 0);
+  assert.equal(env.records()[0].finalized.BOOL, true);
+});
+
+test("a nonce gap (later transactions queued, ours gone) is reported and filled at once with the same nonce; the bot is not paused", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  env.chain.state.mempool.clear();
+  const getNonce = env.chain.getNonce;
+  env.chain.getNonce = async (address, tag) => (tag === "pending" ? (await getNonce(address, "latest")) + 1 : getNonce(address, tag));
+  env.chain.state.autoMine = true;
+  env.advance(10);
+  const result = await env.run();
+  env.chain.getNonce = getNonce;
+  const gap = env.events().find((e) => e.event === "seller_nonce_gap");
+  assert.deepEqual([gap.bot, gap.expectedNonce, gap.latestNonce, gap.pendingNonce], ["bot-1", 1, 1, 2]);
+  assert.equal(result.finalized, 1);
+  assert.equal(result.errors, 0);
+  assert.equal(env.events().some((e) => e.event === "seller_paused"), false);
+  assert.deepEqual(finalizeTxs(env).map((tx) => tx.nonce), [1, 1]);
+});
+
+test("a replacement that would need more gas than the cap is refused (counted as stuck, never an error, never above the cap)", async () => {
+  const env = createEnv({ config: oneAuctionBot() });
+  await sentButNotMined(env);
+  env.chain.state.autoMine = true;
+  env.advance(400);
+  const result = await env.run({ settings: { finalizeMaxGasPriceWei: 130_000_000_000n } });
+  assert.equal(finalizeTxs(env).length, 1, "nothing was sent above the cap");
+  assert.equal(result.errors, 0);
+  const error = env.events().find((e) => e.event === "seller_error" && e.stage === "finalize");
+  assert.equal(error.code, "gas_cap");
+  const st = botState(env);
+  assert.equal(st.finalizeStuck, 1, "the pending transaction is past its timeout");
+  assert.equal(env.store.state.config.bots[0].running, true);
+  const fine = await env.run(); // cap lifted (default): replaced
+  assert.equal(fine.status, "idle", "inside the entry's backoff");
+  env.advance(100);
+  assert.equal((await env.run()).finalized, 1);
+  assert.equal(botState(env).finalizeStuck, 0);
+});
+
+// ---- visibility: finalizeStuck and the whole-step backoff ----
+test("finalizeStuck counts failing entries and unmarked records, is never an error, and clears when everything is finalized", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  env.chain.state.finalizeRevert = true;
+  env.advance(120); env.seen(2);
+  const result = await env.run();
+  assert.equal(result.errors, 0);
+  assert.equal(botState(env).finalizeStuck, 1);
+  assert.equal(botState(env).errors, 0);
+  env.chain.state.finalizeRevert = false;
+  env.advance(100); env.seen(2);
+  await env.run();
+  assert.equal(botState(env).finalizeStuck, 0, "retried successfully: the count follows");
+});
+
+test("if finalizeEnded fails as a whole (e.g. the block clock), it backs off with doubling waits, raises a stuck event, never pauses and never blocks create", async () => {
+  const env = createEnv({ config: makeConfig({ bots: [busyBot()] }) });
+  await env.run();
+  let calls = 0;
+  env.chain.getBlockTimestamp = async () => { calls += 1; throw new Error("ECONNRESET secret text"); };
+  env.advance(120); env.seen(2);
+  const first = await env.run();
+  assert.equal(calls, 1);
+  assert.equal(first.created, 1, "create still runs");
+  assert.equal(first.errors, 0);
+  env.advance(30); env.seen(2);
+  await env.run();
+  assert.equal(calls, 1, "inside the backoff it is not tried (and not logged) again");
+  const waits = [];
+  for (let i = 2; i <= 5; i += 1) {
+    waits.push(botState(env).finalizeErrorRetryAt - Math.floor(env.clock.ms / 1000));
+    env.advance(4000); env.seen(2);
+    await env.run();
+    assert.equal(calls, i);
+  }
+  assert.ok(waits.every((wait, index) => index === 0 || wait >= waits[index - 1]));
+  const errors = env.events().filter((e) => e.event === "seller_error" && e.stage === "finalize");
+  assert.equal(errors.length, 5);
+  assert.deepEqual([errors[0].code, errors[0].consecutive, errors[4].consecutive], ["rpc", 1, 5]);
+  const stuck = env.events().filter((e) => e.event === "seller_finalize_stuck" && e.scope === "bot");
+  assert.equal(stuck.length, 1);
+  assert.equal(env.logs.join("\n").includes("secret text"), false);
+  assert.equal(env.store.state.config.bots[0].running, true);
+  assert.equal(botState(env).errors, 0);
+  assert.ok(botState(env).finalizeStuck >= 1);
+  env.chain.getBlockTimestamp = async () => Math.floor(env.clock.ms / 1000);
+  env.advance(4000); env.seen(2);
+  await env.run();
+  assert.equal(botState(env).finalizeErrors, undefined, "a good run clears it");
+});

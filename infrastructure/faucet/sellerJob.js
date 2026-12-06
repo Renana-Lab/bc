@@ -15,6 +15,9 @@ const { minBalanceWei } = require("./sellerConfig");
 
 const DEFAULTS = {
   budgetMs: 100_000, leaseSeconds: 150, maxFinalizePerRun: 3, receiptWaitMs: 40_000, pollMs: 1500, maxErrors: 3, maxFinalizeBackoffSeconds: 3600, finalizeStuckAfter: 5,
+  // In-flight finalize: wait this long for a receipt before replacing the transaction (same nonce, gas price bumped by at least
+  // finalizeGasBumpBps, never above finalizeMaxGasPriceWei). 1250 bps = 12.5%, the usual minimum for a replacement.
+  finalizeTxTimeoutSeconds: 300, finalizeGasBumpBps: 1250, finalizeMaxGasPriceWei: 10n ** 12n,
   createGas: 3_000_000n, finalizeGas: 600_000n, absentSeconds: 300, finalizeMarginSeconds: 5,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -74,9 +77,15 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
   // still has to be marked and whose retry time has come. An auction that is still running is not "due": no run just for it.
   const finalizeDue = (bot) => {
     const st = stateOf(bot.id);
+    if ((st.finalizeErrorRetryAt || 0) > nowSec()) return false; // finalizeEnded as a whole failed recently: it is backing off
     return (st.unmarked || []).some((mark) => (mark.retryAt || 0) <= nowSec())
       || st.open.some((entry) => (entry.retryAt || 0) <= nowSec() && nowSec() >= Number(entry.endTime) + cfg.finalizeMarginSeconds);
   };
+  const reservedNonces = (st) => st.open.filter((entry) => entry.finalizeTx).map((entry) => Number(entry.finalizeTx.nonce));
+  // What the admin card shows as "stuck finalizing": auctions that failed at least once or whose transaction is past its timeout
+  // without a receipt, records that could not be marked, and a failing finalize step as a whole. Never counted as an error.
+  const stuckCount = (st) => st.open.filter((entry) => (entry.fails || 0) > 0 || (entry.finalizeTx && nowSec() >= Number(entry.finalizeTx.sentAt) + cfg.finalizeTxTimeoutSeconds)).length
+    + (st.unmarked || []).length + (st.finalizeErrors > 0 ? 1 : 0);
   const backoffSeconds = (fails) => Math.min(cfg.maxFinalizeBackoffSeconds, 60 * 2 ** (fails - 1));
   const hasLeft = (bot) => bot.items.some((item) => (stateOf(bot.id).hints[hintKey(item)] || 0) < item.quantity);
 
@@ -249,21 +258,109 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     if (left.length) st.unmarked = left; else delete st.unmarked;
   }
 
-  // One open auction. Throws only for errors that stop the whole bot (insufficient funds, nonce); everything else is per entry.
-  async function finalizeOne(bot, st, key, address, entry, result) {
-    if ((await chain.getAuction(entry.address)).closed) { await closeEntry(bot, st, entry); return false; }
-    const [nonce, gasPrice] = await Promise.all([chain.getNonce(address, "pending"), chain.getGasPrice()]);
-    const signed = await chain.signFinalize({ key, auction: entry.address, nonce, gasPrice: (gasPrice * 12n) / 10n, gasLimit: cfg.finalizeGas });
-    await chain.sendRaw(signed.rawTx).catch((error) => { if (!ALREADY_KNOWN.test(String(error?.message))) throw error; });
+  async function receiptOf(hashes) {
+    for (const hash of hashes) { const receipt = await chain.getReceipt(hash); if (receipt) return { hash, receipt }; }
+    return null;
+  }
+
+  // A finalize transaction was sent by an earlier run and has not been seen mined. Returns "closed" | "wait" | "resign".
+  // The chain decides: closed -> done; a receipt -> done (status 1) or a revert (status 0, throws so the entry backs off);
+  // no receipt -> wait until finalizeTxTimeoutSeconds, then replace it with the SAME nonce. Never nonce+1 while an
+  // earlier nonce is unconfirmed.
+  async function resumeInFlight(bot, st, address, entry, result) {
+    const ft = entry.finalizeTx;
+    const hashes = [ft.hash, ...(ft.earlier || [])];
+    const settled = async (found) => {
+      if (found.receipt.status === 1) {
+        await closeEntry(bot, st, entry);
+        result.finalized += 1;
+        event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: found.hash });
+        return "closed";
+      }
+      delete entry.finalizeTx;
+      event("seller_finalize_reverted", { bot: bot.id, item: entry.item, seq: entry.seq, auction: entry.address, txHash: found.hash, nonce: ft.nonce, status: 0 });
+      throw coded("revert");
+    };
+    const first = await receiptOf(hashes);
+    if (first) return settled(first);
+    const [latest, pending] = await Promise.all([chain.getNonce(address, "latest"), chain.getNonce(address, "pending")]);
+    if (latest > Number(ft.nonce)) {
+      // The nonce is used: by our transaction (a receipt shows up now), by someone else's finalize (the chain says closed), or by
+      // another transaction altogether. Nothing is re-signed here.
+      if ((await chain.getAuction(entry.address)).closed) { await closeEntry(bot, st, entry); return "closed"; }
+      const late = await receiptOf(hashes);
+      if (late) return settled(late);
+      delete entry.finalizeTx;
+      entry.retryAt = nowSec() + backoffSeconds(1);
+      event("seller_finalize_inflight_lost", { bot: bot.id, item: entry.item, seq: entry.seq, auction: entry.address, nonce: ft.nonce, latestNonce: latest });
+      return "wait";
+    }
+    let known = false;
+    for (const hash of hashes) if (await chain.getTransaction(hash)) { known = true; break; }
+    // Later transactions are queued but ours (the one at the confirmed nonce) is gone: the wallet is stuck until it is replaced.
+    const gap = latest === Number(ft.nonce) && pending > latest && !known;
+    if (gap) event("seller_nonce_gap", { bot: bot.id, expectedNonce: Number(ft.nonce), latestNonce: latest, pendingNonce: pending });
+    if (!gap && nowSec() < Number(ft.sentAt) + cfg.finalizeTxTimeoutSeconds) return "wait";
+    return "resign";
+  }
+
+  // Signs, REMEMBERS (progress item), then broadcasts: a crash after the broadcast still knows the hash and nonce.
+  async function sendFinalize(bot, st, key, entry, { nonce, gasPrice, replacing, result }) {
+    const signed = await chain.signFinalize({ key, auction: entry.address, nonce, gasPrice, gasLimit: cfg.finalizeGas });
+    const previous = entry.finalizeTx;
+    const earlier = previous ? [previous.hash, ...(previous.earlier || [])].slice(0, 5) : [];
+    entry.finalizeTx = { hash: signed.txHash, nonce, sentAt: nowSec(), gasPrice: gasPrice.toString(), ...(earlier.length ? { earlier } : {}) };
+    await store.putProgress(progress);
+    event("seller_finalize_sent", { bot: bot.id, item: entry.item, seq: entry.seq, auction: entry.address, txHash: signed.txHash, nonce, replacing });
+    try {
+      await chain.sendRaw(signed.rawTx).catch((error) => { if (!ALREADY_KNOWN.test(String(error?.message))) throw error; });
+    } catch (error) {
+      // The node refused it outright: it never existed, so go back to what was remembered before.
+      if (DEFINITE_REJECTION.test(String(error?.message))) { if (previous) entry.finalizeTx = previous; else delete entry.finalizeTx; }
+      throw error;
+    }
     const receipt = await waitReceipt(signed.txHash, 30_000);
     if (receipt?.status === 1 || (await chain.getAuction(entry.address)).closed) {
       await closeEntry(bot, st, entry);
       result.finalized += 1;
       event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: signed.txHash });
     } else if (receipt) {
+      delete entry.finalizeTx;
       throw coded("revert");
     }
-    return true;
+    // else: no receipt yet. entry.finalizeTx stays; a later run waits for it instead of signing a second transaction.
+  }
+
+  // One open auction. Returns "sent" | "closed" | "wait". Throws only per entry, except errors that stop the whole bot.
+  async function finalizeOne(bot, st, key, address, entry, result) {
+    if ((await chain.getAuction(entry.address)).closed) {
+      // The chain says closed. If one of OUR transactions did it, count it; if somebody else was faster, it is only marked.
+      const ours = entry.finalizeTx ? await receiptOf([entry.finalizeTx.hash, ...(entry.finalizeTx.earlier || [])]) : null;
+      await closeEntry(bot, st, entry);
+      if (ours?.receipt.status === 1) {
+        result.finalized += 1;
+        event("seller_finalized", { bot: bot.id, item: entry.item, auction: entry.address, txHash: ours.hash });
+      }
+      return "closed";
+    }
+    if (entry.finalizeTx) {
+      const outcome = await resumeInFlight(bot, st, address, entry, result);
+      if (outcome !== "resign") return outcome === "closed" ? "closed" : "wait";
+      const ft = entry.finalizeTx;
+      const previous = BigInt(ft.gasPrice || 0);
+      let gasPrice = (previous * BigInt(10_000 + cfg.finalizeGasBumpBps) + 9_999n) / 10_000n;
+      const quoted = ((await chain.getGasPrice()) * 12n) / 10n;
+      if (quoted > gasPrice) gasPrice = quoted;
+      if (gasPrice > cfg.finalizeMaxGasPriceWei) gasPrice = cfg.finalizeMaxGasPriceWei;
+      if (gasPrice * 10_000n < previous * BigInt(10_000 + cfg.finalizeGasBumpBps)) throw coded("gas_cap"); // cannot outbid the stuck transaction
+      await sendFinalize(bot, st, key, entry, { nonce: Number(ft.nonce), gasPrice, replacing: true, result });
+      return "sent";
+    }
+    const [nonce, gasPrice] = await Promise.all([chain.getNonce(address, "pending"), chain.getGasPrice()]);
+    // Another auction's finalize is still waiting for this very nonce (its transaction was dropped): never share it.
+    if (st.open.some((other) => other !== entry && other.finalizeTx && Number(other.finalizeTx.nonce) === nonce)) return "wait";
+    await sendFinalize(bot, st, key, entry, { nonce, gasPrice: (gasPrice * 12n) / 10n, replacing: false, result });
+    return "sent";
   }
 
   // "Ended" is decided by the chain's clock (the contract checks block.timestamp), never by the Lambda's: a lagging chain
@@ -279,8 +376,9 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       if (!(chainNow >= Number(entry.endTime) + cfg.finalizeMarginSeconds)) continue;
       if ((entry.retryAt || 0) > nowSec()) continue;
       try {
-        if (await finalizeOne(bot, st, key, address, entry, result)) done += 1;
-        delete entry.fails; delete entry.retryAt;
+        const outcome = await finalizeOne(bot, st, key, address, entry, result);
+        if (outcome === "sent") done += 1;
+        if (outcome !== "wait") { delete entry.fails; delete entry.retryAt; }
       } catch (error) {
         const code = classifyError(error);
         if (BOT_WIDE.has(code)) throw error;
@@ -394,14 +492,21 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
       const balance = await chain.getBalance(address);
       st.balanceWei = balance.toString();
       stage = "finalize";
-      try {
-        await finalizeEnded(bot, st, key, address, result);
-      } catch (error) {
-        // A finalize problem (store, rpc, revert) is logged but never skips creating and never counts toward pausing the bot;
-        // only an error that says the bot cannot transact at all (insufficient funds, nonce) ends the run here like any other.
-        const code = classifyError(error);
-        if (BOT_WIDE.has(code)) throw error;
-        event("seller_error", { bot: bot.id, stage: "finalize", code, ...describeError(error) });
+      if ((st.finalizeErrorRetryAt || 0) <= nowSec()) {
+        try {
+          await finalizeEnded(bot, st, key, address, result);
+          delete st.finalizeErrors; delete st.finalizeErrorRetryAt;
+        } catch (error) {
+          // A finalize problem (store, rpc, revert) is logged but never skips creating and never counts toward pausing the bot;
+          // only an error that says the bot cannot transact at all (insufficient funds, nonce) ends the run here like any other.
+          // finalizeEnded as a whole then backs off (doubling), so the same error is not logged every minute.
+          const code = classifyError(error);
+          if (BOT_WIDE.has(code)) throw error;
+          st.finalizeErrors = (st.finalizeErrors || 0) + 1;
+          st.finalizeErrorRetryAt = nowSec() + backoffSeconds(st.finalizeErrors);
+          event("seller_error", { bot: bot.id, stage: "finalize", code, consecutive: st.finalizeErrors, ...describeError(error) });
+          if (st.finalizeErrors >= cfg.finalizeStuckAfter) event("seller_finalize_stuck", { bot: bot.id, scope: "bot", failures: st.finalizeErrors, code, ...describeError(error) });
+        }
       }
       if (active) {
         stage = "create";
@@ -410,6 +515,9 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
         if (open >= bot.maxConcurrentOpen) skip = "max_open";
         else if (nowSec() - (st.lastCreateAt || 0) < bot.spacingSeconds) skip = "spacing";
         else if (balance < minBalanceWei(bot)) skip = "low_balance";
+        // A finalize transaction of this wallet is waiting for the next free nonce (it was dropped): taking that nonce for a
+        // create would collide with its replacement. Wait for the replacement instead.
+        else if (reservedNonces(st).length && reservedNonces(st).includes(await chain.getNonce(address, "pending"))) skip = "finalize_in_flight";
         else if (!bot.items.some((item) => (st.hints[hintKey(item)] || 0) < item.quantity)) skip = "no_items_left";
         if (skip) event("seller_skip", { bot: bot.id, reason: skip });
         else {
@@ -423,6 +531,7 @@ const runSellerJob = async ({ store, chain, getSecret, now = () => Date.now(), l
     } catch (error) {
       await countError(bot, st, classifyError(error), stage, creates, error);
     }
+    st.finalizeStuck = stuckCount(st); // recomputed every run, never reset by a successful one while something is stuck
     await store.putProgress(progress);
   }
 };
@@ -449,7 +558,11 @@ const sellerJob = async () => {
     };
     cached = {
       store: createDynamoSellerStore({ table: process.env.FAUCET_TABLE }), chain: createSellerChain({ provider, factoryAddress: process.env.FACTORY_ADDRESS, chainId }), getSecret,
-      settings: process.env.SELLER_CREATE_GAS ? { createGas: BigInt(process.env.SELLER_CREATE_GAS) } : {},
+      settings: {
+        ...(process.env.SELLER_CREATE_GAS ? { createGas: BigInt(process.env.SELLER_CREATE_GAS) } : {}),
+        ...(Number(process.env.SELLER_FINALIZE_TX_TIMEOUT_SECONDS) > 0 ? { finalizeTxTimeoutSeconds: Number(process.env.SELLER_FINALIZE_TX_TIMEOUT_SECONDS) } : {}),
+        ...(/^\d+$/.test(process.env.SELLER_FINALIZE_MAX_GAS_PRICE_WEI || "") ? { finalizeMaxGasPriceWei: BigInt(process.env.SELLER_FINALIZE_MAX_GAS_PRICE_WEI) } : {}),
+      },
     };
   }
   return runSellerJob(cached);

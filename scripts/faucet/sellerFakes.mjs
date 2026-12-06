@@ -49,6 +49,13 @@ export const createFakeChain = () => {
     sendRaw: async (raw) => {
       if (state.sendFailure) { const { when, error } = state.sendFailure; state.sendFailure = null; if (when === "before") throw new Error(error); state.pendingError = error; }
       const tx = state.signed.get(raw);
+      // Like a node: a used nonce is refused, and a transaction with the same nonce replaces the pending one only for >= 10% more gas.
+      if (tx.nonce < nonceOf(tx.from)) throw new Error("nonce too low");
+      for (const other of [...state.mempool.values()]) {
+        if (other.from.toLowerCase() !== tx.from.toLowerCase() || other.nonce !== tx.nonce) continue;
+        if (tx.gasPrice * 10n < other.gasPrice * 11n) throw new Error("replacement transaction underpriced");
+        state.mempool.delete(other.txHash);
+      }
       state.mempool.set(tx.txHash, tx);
       if (state.autoMine) mine(raw);
       if (state.pendingError) { const error = state.pendingError; state.pendingError = null; throw new Error(error); }
@@ -58,14 +65,14 @@ export const createFakeChain = () => {
       state.counter += 1;
       const txHash = keccak256(toUtf8Bytes(`create-${state.counter}`));
       const raw = `raw-${state.counter}`;
-      state.signed.set(raw, { raw, txHash, kind: "create", from: new Wallet(request.key).address, nonce: request.nonce, duration: request.duration, minimum: request.minimum, payload: request.dataSell, description: request.dataDesc });
+      state.signed.set(raw, { raw, txHash, kind: "create", from: new Wallet(request.key).address, nonce: request.nonce, gasPrice: request.gasPrice, duration: request.duration, minimum: request.minimum, payload: request.dataSell, description: request.dataDesc });
       return { rawTx: raw, txHash, enveloped: !state.plaintext };
     },
     async signFinalize(request) {
       state.counter += 1;
       const txHash = keccak256(toUtf8Bytes(`finalize-${state.counter}`));
       const raw = `raw-${state.counter}`;
-      state.signed.set(raw, { raw, txHash, kind: "finalize", from: new Wallet(request.key).address, nonce: request.nonce, auction: request.auction });
+      state.signed.set(raw, { raw, txHash, kind: "finalize", from: new Wallet(request.key).address, nonce: request.nonce, gasPrice: request.gasPrice, auction: request.auction });
       return { rawTx: raw, txHash };
     },
     parseCreated: (receipt) => receipt.created || null,
