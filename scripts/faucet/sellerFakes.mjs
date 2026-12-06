@@ -11,10 +11,14 @@ export const PAYLOAD = "TOP-SECRET-PAYLOAD-7f3a91c2-do-not-leak";
 export const KEYS = { "bot-1": Wallet.createRandom().privateKey, "bot-2": Wallet.createRandom().privateKey, "bot-3": Wallet.createRandom().privateKey };
 export const ADDRESS = Object.fromEntries(Object.entries(KEYS).map(([id, key]) => [id, new Wallet(key).address]));
 
-export const createFakeChain = () => {
+// Sapphire mode (the default, like the real chain): the web3 gateway answers eth_getTransactionCount "pending" like "latest",
+// eth_getTransactionByHash only knows MINED transactions, a same-nonce replacement needs a STRICTLY higher gas price
+// ("replacement transaction underpriced"), and gas prices below the minimum are refused ("gas price too low").
+// `sapphire: false` gives the older geth-like behaviour (pending counts the mempool, replacements need +10%).
+export const createFakeChain = ({ sapphire = true } = {}) => {
   const state = {
     mined: new Map(), mempool: new Map(), balances: new Map(), nonces: new Map(), auctions: new Map(), signed: new Map(),
-    plaintext: false, autoMine: true, chainLagSeconds: 0, sendFailure: null, created: [], finalizeTxs: 0, counter: 0, rpcFailure: false, chainNow: () => NOW,
+    sapphire, minGasPrice: sapphire ? 10n ** 11n : 0n, plaintext: false, autoMine: true, chainLagSeconds: 0, sendFailure: null, created: [], finalizeTxs: 0, counter: 0, rpcFailure: false, chainNow: () => NOW,
   };
   const nonceOf = (address) => state.nonces.get(address.toLowerCase()) || 0;
   const mine = (raw) => {
@@ -41,19 +45,20 @@ export const createFakeChain = () => {
     state,
     addressOf: (key) => new Wallet(key).address,
     getBalance: async (address) => { if (state.rpcFailure) throw new Error("ECONNRESET"); return state.balances.get(address.toLowerCase()) ?? 5n * 10n ** 18n; },
-    getNonce: async (address, tag = "pending") => nonceOf(address) + (tag === "pending" ? [...state.mempool.values()].filter((tx) => tx.from.toLowerCase() === address.toLowerCase()).length : 0),
+    getNonce: async (address, tag = "pending") => nonceOf(address) + (tag === "pending" && !state.sapphire ? [...state.mempool.values()].filter((tx) => tx.from.toLowerCase() === address.toLowerCase()).length : 0),
     getGasPrice: async () => 10n ** 11n,
     getBlockTimestamp: async () => Math.floor(state.chainNow() / 1000) - state.chainLagSeconds,
     getReceipt: async (hash) => state.mined.get(hash) || null,
-    getTransaction: async (hash) => state.mempool.get(hash) || (state.mined.has(hash) ? { hash } : null),
+    getTransaction: async (hash) => (state.sapphire ? null : state.mempool.get(hash)) || (state.mined.has(hash) ? { hash } : null),
     sendRaw: async (raw) => {
       if (state.sendFailure) { const { when, error } = state.sendFailure; state.sendFailure = null; if (when === "before") throw new Error(error); state.pendingError = error; }
       const tx = state.signed.get(raw);
       // Like a node: a used nonce is refused, and a transaction with the same nonce replaces the pending one only for >= 10% more gas.
       if (tx.nonce < nonceOf(tx.from)) throw new Error("nonce too low");
+      if (tx.gasPrice < state.minGasPrice) throw new Error("gas price too low");
       for (const other of [...state.mempool.values()]) {
         if (other.from.toLowerCase() !== tx.from.toLowerCase() || other.nonce !== tx.nonce) continue;
-        if (tx.gasPrice * 10n < other.gasPrice * 11n) throw new Error("replacement transaction underpriced");
+        if (state.sapphire ? tx.gasPrice <= other.gasPrice : tx.gasPrice * 10n < other.gasPrice * 11n) throw new Error("replacement transaction underpriced");
         state.mempool.delete(other.txHash);
       }
       state.mempool.set(tx.txHash, tx);

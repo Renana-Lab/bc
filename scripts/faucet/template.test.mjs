@@ -289,7 +289,7 @@ test("seller stuck-finalize alerting: log metric filter on the seller log group,
   const t = withSeller();
   const filter = t.Resources.SellerFinalizeStuckFilter.Properties;
   assert.deepEqual(filter.LogGroupName, { Ref: "SellerJobLogGroup" });
-  assert.ok(filter.FilterPattern.includes("seller_finalize_stuck") && filter.FilterPattern.includes("seller_nonce_gap"));
+  assert.ok(filter.FilterPattern.includes("seller_finalize_stuck") && !filter.FilterPattern.includes("seller_nonce_gap"));
   assert.deepEqual(filter.MetricTransformations, [{ MetricNamespace: "BcFaucet", MetricName: "SellerFinalizeStuck", MetricValue: "1", DefaultValue: 0 }]);
   const alarm = t.Resources.SellerFinalizeStuckAlarm.Properties;
   assert.deepEqual([alarm.Namespace, alarm.MetricName, alarm.Statistic, alarm.Period, alarm.EvaluationPeriods], ["BcFaucet", "SellerFinalizeStuck", "Sum", 900, 1]);

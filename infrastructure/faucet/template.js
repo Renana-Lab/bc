@@ -283,19 +283,19 @@ const policy = (statement) => ({ PolicyName: "inline", PolicyDocument: { Version
         Type: "AWS::Lambda::Permission",
         Properties: { Action: "lambda:InvokeFunction", FunctionName: { Ref: "SellerJobFunction" }, Principal: "events.amazonaws.com", SourceArn: { "Fn::GetAtt": ["SellerSchedule", "Arn"] } },
       },
-      // An ended auction that cannot be finalized (seller_finalize_stuck) or a wallet with a nonce gap (seller_nonce_gap): both log
+      // An ended auction that cannot be finalized (seller_finalize_stuck) (an in-flight finalize replaced several times, or unmined for 20 minutes, is the same event): both log
       // lines are matched as plain terms (the Lambda text log format puts a prefix before the JSON), counted, and alarmed to the same topic.
       SellerFinalizeStuckFilter: {
         Type: "AWS::Logs::MetricFilter",
         Properties: {
-          LogGroupName: { Ref: "SellerJobLogGroup" }, FilterPattern: '?"seller_finalize_stuck" ?"seller_nonce_gap"',
+          LogGroupName: { Ref: "SellerJobLogGroup" }, FilterPattern: '?"seller_finalize_stuck"',
           MetricTransformations: [{ MetricNamespace: "BcFaucet", MetricName: "SellerFinalizeStuck", MetricValue: "1", DefaultValue: 0 }],
         },
       },
       SellerFinalizeStuckAlarm: {
         Type: "AWS::CloudWatch::Alarm",
         Properties: {
-          AlarmDescription: "A seller bot has an auction it cannot finalize (funds stay locked) or a wallet nonce gap: an admin has to look at the SellerJobFunction logs",
+          AlarmDescription: "A seller bot has an auction it cannot finalize (funds stay locked): an admin has to look at the SellerJobFunction logs",
           Namespace: "BcFaucet", MetricName: "SellerFinalizeStuck", Statistic: "Sum", Period: 900, EvaluationPeriods: 1,
           Threshold: 1, ComparisonOperator: "GreaterThanOrEqualToThreshold", TreatMissingData: "notBreaching",
           AlarmActions: [{ Ref: "AlertTopic" }], OKActions: [{ Ref: "AlertTopic" }],
