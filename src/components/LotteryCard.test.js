@@ -5,7 +5,7 @@ import { Wallet, getBytes } from "ethers";
 import LotteryCard from "./LotteryCard";
 import ContributeForm from "./ContributeForm";
 import AccountPage from "../pages/Account/AccountPage";
-import { checkBidOnChain, hasBid, rememberBid } from "../real_ethereum/wallets/lotteryEntry";
+import { checkBidOnChain, forgetBidChecks, hasBid, rememberBid } from "../real_ethereum/wallets/lotteryEntry";
 import { recoverLotteryAddress } from "../real_ethereum/wallets/lotteryCode.mjs";
 import { readOnlyBatchCall, readOnlyCall } from "../real_ethereum/readOnly";
 import { getEthereumAccounts, getEthereumProvider } from "../real_ethereum/ethereumProvider";
@@ -35,6 +35,7 @@ beforeEach(() => {
   process.env.REACT_APP_LOTTERY_FORM_URL = FORM;
   process.env.REACT_APP_LOTTERY_DRAW_ID = "draw-1";
   window.localStorage.clear();
+  forgetBidChecks();
   mockAccount = me.address;
   request.mockReset().mockImplementation(async ({ params }) => me.signMessage(getBytes(params[0])));
   getEthereumProvider.mockReturnValue({ request });
@@ -47,9 +48,18 @@ afterEach(() => {
 });
 
 const shownCode = () => screen.getByLabelText("Lottery code").value;
-const bidForm = (props) => render(
-  <ContributeForm address="0xabc" endTime={Math.floor(Date.now() / 1000) + 600} minimumContribution="10" highestBid="50" userBid={0} remainingBudget="200" {...props} />,
-);
+// The bid form with the card next to it, wired as on the auction page (see ShowAuctionPage.lottery.test.js).
+const BidWithCard = (props) => {
+  const [bid, setBid] = React.useState({ account: "", number: 0 });
+  return (
+    <>
+      <ContributeForm address="0xabc" endTime={Math.floor(Date.now() / 1000) + 600} minimumContribution="10" highestBid="50" userBid={0} remainingBudget="200"
+        onBidConfirmed={(account) => setBid((previous) => ({ account, number: previous.number + 1 }))} {...props} />
+      {bid.account && <LotteryCard address={bid.account} bidNumber={bid.number} afterBid />}
+    </>
+  );
+};
+const bidForm = (props) => render(<BidWithCard {...props} />);
 const placeBid = async () => {
   fireEvent.change(screen.getByLabelText("Total Bid"), { target: { value: "60" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Submit your bid" })); });
@@ -107,10 +117,12 @@ test("a signing failure offers a retry; another account's signature is never sho
 });
 
 test("a confirmed bid records it and shows the card outside the bid form, even if the follow-up fails", async () => {
+  jest.spyOn(console, "warn").mockImplementation(() => {});
   bidForm({ onSuccessfulBid: async () => { throw new Error("refresh failed"); } });
   expect(screen.queryByTestId("lottery-card")).toBeNull();
   await placeBid();
   expect(hasBid(me.address)).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull(); // the bid went through
   expect(screen.getByTestId("lottery-card").closest("form")).toBeNull();
   // After a bid the form button is the main action: first, full width and contained, ahead of the code and Copy.
   expect(screen.getByRole("heading", { name: "Enter the lottery now" })).toBeTruthy();
@@ -128,6 +140,62 @@ test("a refused bid shows no card", async () => {
   await placeBid();
   expect(hasBid(me.address)).toBe(false);
   expect(screen.queryByTestId("lottery-card")).toBeNull();
+});
+
+test("the card appears on the receipt, without waiting for the auction refresh or the code", async () => {
+  let confirm;
+  let sign;
+  mockSend.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
+  request.mockImplementation(({ params }) => new Promise((resolve) => { sign = () => resolve(me.signMessage(getBytes(params[0]))); }));
+  const onSuccessfulBid = jest.fn(() => new Promise(() => {})); // the refresh never finishes
+  bidForm({ onSuccessfulBid });
+  await placeBid();
+  expect(screen.queryByTestId("lottery-card")).toBeNull(); // sent, not confirmed yet
+
+  await act(async () => { confirm({ events: {} }); });
+  await flush();
+  expect(onSuccessfulBid).toHaveBeenCalled();
+  expect(screen.getByTestId("lottery-card")).toBeTruthy();
+  expect(screen.getByText("Preparing your code...")).toBeTruthy();
+  expect(screen.getByText("Bid placed successfully!")).toBeTruthy(); // already there when the card is scrolled to
+
+  await act(async () => { sign(); });
+  await flush();
+  expect(recoverLotteryAddress(shownCode(), context)).toBe(me.address);
+});
+
+test("a bid that fails after being sent shows no card", async () => {
+  let fail;
+  mockSend.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+  bidForm();
+  await placeBid();
+  await act(async () => { fail(new Error("Transaction has been reverted by the EVM")); });
+  await flush();
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByTestId("lottery-card")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("after a bid the card is scrolled into view; on the Account page it is not", async () => {
+  const scrollIntoView = jest.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const page = render(<LotteryCard address={me.address} />);
+    await flush();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    page.unmount();
+
+    bidForm();
+    await placeBid();
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest" });
+    expect(scrollIntoView.mock.instances[scrollIntoView.mock.instances.length - 1]).toBe(screen.getByTestId("lottery-card"));
+
+    scrollIntoView.mockClear();
+    await placeBid(); // the card is already there
+    expect(scrollIntoView).toHaveBeenCalled();
+  } finally {
+    delete Element.prototype.scrollIntoView;
+  }
 });
 
 test("the bid is recorded while the lottery is off, so the Account page offers the code once it is on", async () => {

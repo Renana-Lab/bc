@@ -1,53 +1,74 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { checkBidOnChain, createLotteryCode, getLotteryConfig, hasBid, lotteryFormLink } from "../real_ethereum/wallets/lotteryEntry";
+import { bidKey, checkBidOnChain, checkBidOnChainOnce, createLotteryCode, getLotteryConfig, hasBid, lotteryFormLink } from "../real_ethereum/wallets/lotteryEntry";
 import { isInvisibleWalletMode } from "../real_ethereum/wallets/walletMode.mjs";
 
 // Whether to offer the lottery to this account: the browser's marker, or failing that the chain itself. Reads nothing
-// while the lottery is off. An unknown answer offers nothing.
-export const useHasBid = (address) => {
+// while the lottery is off. An unknown answer offers nothing. `canCheckChain={false}` holds the chain reads back;
+// `cached` reuses an earlier answer of this page load instead of reading every auction again.
+export const useHasBid = (address, { canCheckChain = true, cached = false } = {}) => {
   const enabled = Boolean(getLotteryConfig()) && isInvisibleWalletMode();
+  const scope = bidKey(address); // chain, factory and account: an answer for one says nothing about another
   const marked = hasBid(address);
   const [confirmed, setConfirmed] = useState("");
   useEffect(() => {
-    if (!enabled || !address || marked) return undefined;
+    if (!enabled || !address || marked || !canCheckChain) return undefined;
     let active = true;
-    checkBidOnChain(address).then((result) => { if (active && result === true) setConfirmed(address); });
+    const check = cached ? checkBidOnChainOnce : checkBidOnChain;
+    check(address).then((result) => { if (active && result === true) setConfirmed(scope); });
     return () => { active = false; };
-  }, [enabled, address, marked]);
-  return Boolean(address) && (marked || confirmed === address);
+  }, [enabled, address, scope, marked, canCheckChain, cached]);
+  return enabled && Boolean(address) && (marked || confirmed === scope);
 };
 
-// The participant's lottery code with a pre-filled form link and a Copy button. Draws nothing unless the lottery build
-// settings are set, and only with the built-in (invisible) account, which signs without a prompt. Right after a bid
-// (`afterBid`) the form button leads; on the Account page the code does.
-// Never place this inside the bid <form>: its buttons are not part of bidding.
-const LotteryCard = ({ address, afterBid = false }) => {
-  const config = getLotteryConfig();
-  const drawId = config && isInvisibleWalletMode() ? config.drawId : "";
+// Signs this account's code for the draw. Empty `drawId` or `address` signs nothing.
+export const useLotteryCode = (address, drawId) => {
   const [result, setResult] = useState({ key: "", code: "", failed: false });
-  const [copied, setCopied] = useState(false);
-  const key = `${drawId}:${address}`;
+  const key = `${drawId}:${bidKey(address)}`; // the signed message depends on the factory too
   const { code, failed } = result.key === key ? result : { code: "", failed: false };
 
   const generate = useCallback(async () => {
     setResult({ key, code: "", failed: false });
+    // A slower, older request must not replace the one asked for since.
+    const finish = (next) => setResult((current) => (current.key === key ? { key, ...next } : current));
     try {
-      setResult({ key, code: await createLotteryCode({ address, drawId }), failed: false });
+      finish({ code: await createLotteryCode({ address, drawId }), failed: false });
     } catch {
-      setResult({ key, code: "", failed: true });
+      finish({ code: "", failed: true });
     }
   }, [address, drawId, key]);
 
   useEffect(() => {
-    setCopied(false);
     if (drawId && address) generate();
   }, [drawId, address, generate]);
 
-  if (!drawId || !address) return null;
+  return { code, failed, generate };
+};
+
+// The participant's lottery code with a pre-filled form link and a Copy button. Draws nothing unless the lottery build
+// settings are set, and only with the built-in (invisible) account, which signs without a prompt. Right after a bid
+// (`afterBid`) the form button leads; on the Account page the code does. `bidNumber` changes with each confirmed bid.
+// Never place this inside the bid <form>: its buttons are not part of bidding.
+const LotteryCard = ({ address, afterBid = false, bidNumber = 0 }) => {
+  const config = getLotteryConfig();
+  const drawId = config && isInvisibleWalletMode() ? config.drawId : "";
+  const { code, failed, generate } = useLotteryCode(address, drawId);
+  const [copied, setCopied] = useState(false);
+  const cardRef = useRef(null);
+  const visible = Boolean(drawId && address);
+
+  useEffect(() => { setCopied(false); }, [drawId, address]);
+
+  // After a bid the card is added below the bid button, off screen on a phone: bring it into view, again once the code
+  // has made it taller, and again on the next bid.
+  useEffect(() => {
+    if (afterBid && visible) cardRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [afterBid, visible, code, bidNumber]);
+
+  if (!visible) return null;
 
   const copy = async (event) => {
     const field = event.currentTarget.closest("[data-testid='lottery-card']")?.querySelector("textarea");
@@ -73,7 +94,7 @@ const LotteryCard = ({ address, afterBid = false }) => {
   );
 
   return (
-    <Box data-testid="lottery-card" sx={{ mt: 2, p: 2, border: afterBid ? "2px solid #002884" : "1px solid #002884", borderRadius: "1rem", display: "grid", gap: 1.5, textAlign: "left" }}>
+    <Box ref={cardRef} data-testid="lottery-card" sx={{ mt: 2, p: 2, backgroundColor: "#fff", border: afterBid ? "2px solid #002884" : "1px solid #002884", borderRadius: "1rem", display: "grid", gap: 1.5, textAlign: "left" }}>
       <Typography component="h2" sx={{ color: "#002884", fontSize: afterBid ? "1.4rem" : "1.2rem", fontWeight: 600 }}>
         {afterBid ? "Enter the lottery now" : "Prize lottery"}
       </Typography>

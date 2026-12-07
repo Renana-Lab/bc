@@ -23,6 +23,7 @@ import {
   notEndedError,
 } from "../../real_ethereum/finalizeRetry";
 import ContributeForm from "../../components/ContributeForm";
+import LotteryCard from "../../components/LotteryCard";
 import AuctionAdminPanel from "./AuctionAdminPanel";
 import toast from "react-hot-toast";
 import { readOnlyCall } from "../../real_ethereum/readOnly";
@@ -289,6 +290,12 @@ function AuctionPageContent() {
   const [winnerData, setWinnerData] = useState({ status: "idle", error: "" });
   const eventRefreshTimerRef = useRef(null);
   const { address } = useParams();
+  // Kept here, not in the bid form: the form is removed when the auction ends.
+  const [lotteryBid, setLotteryBid] = useState({ account: "", number: 0 });
+  const handleBidConfirmed = useCallback(
+    (account) => setLotteryBid((previous) => ({ account, number: previous.number + 1 })),
+    [],
+  );
   const navigate = useNavigate();
   const { state: navState } = useLocation();
   const [remainingBudget, setRemainingBudget] = useState(
@@ -1023,6 +1030,10 @@ function AuctionPageContent() {
     </div>
   );
 
+  const lotteryCard = lotteryBid.account && (
+    <LotteryCard address={lotteryBid.account} bidNumber={lotteryBid.number} afterBid />
+  );
+
   if (state.loading)
     return (
       <Layout>
@@ -1061,6 +1072,7 @@ function AuctionPageContent() {
           <Typography role="alert" sx={{ color: "#002884", fontSize: "1.2rem", textAlign: "center" }}>
             {state.error}
           </Typography>
+          {lotteryCard}
           <Button
             variant="contained"
             startIcon={<ReturnIcon />}
@@ -1141,10 +1153,12 @@ function AuctionPageContent() {
               noBudget={isBudgetExhausted(remainingBudget)}
               remainingBudget={remainingBudget}
               onSuccessfulBid={handleSuccessfulBid}
+              onBidConfirmed={handleBidConfirmed}
               userBid={state.userBid}
             />
           </div>
         )}
+        {lotteryCard}
         {!isAuctionActive && isWinner && (
           <div className={showPageStyles.contributeForm}>
             <div className={showPageStyles.centered}>
