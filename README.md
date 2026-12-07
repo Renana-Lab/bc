@@ -556,6 +556,10 @@ with a link to a Google Form. The code is their account's signature over the dra
 is stored on a server, and it cannot be made up for someone else's account. The existing admin "Prize draw" card and
 `/prize` endpoints are not used by this lottery; leave no winner published.
 
+> **Built-in wallet mode only.** The lottery card and the Account-page recovery work only with the built-in (invisible)
+> local wallet: `REACT_APP_WALLET_MODE=local`, without `REACT_APP_LOCAL_WALLET_PASSPHRASE=required`. In MetaMask /
+> external wallet mode the card is hidden, **including right after a bid**, even when the lottery settings below are set.
+
 ### 1. Create the Google Form
 
 1. Add three required **Short answer** questions, titled exactly `Full name`, `Phone` and `Participation code`.
