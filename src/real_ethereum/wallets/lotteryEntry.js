@@ -64,6 +64,21 @@ export const checkBidOnChain = async (address) => {
   }
 };
 
+// Pages ask on every visit, so keep the answer until the next reload: a browser that never bid would otherwise re-read
+// every auction each time. A bid made here writes the marker, which is read first. Unknown answers are asked again.
+const checks = new Map();
+export const checkBidOnChainOnce = (address) => {
+  const key = bidKey(address);
+  if (!checks.has(key)) {
+    checks.set(key, checkBidOnChain(address).then((result) => {
+      if (result === null) checks.delete(key);
+      return result;
+    }));
+  }
+  return checks.get(key);
+};
+export const forgetBidChecks = () => checks.clear();
+
 export const createLotteryCode = async ({ address, drawId, provider = getEthereumProvider() }) => {
   const context = { drawId, chainId: getTargetNetwork().chainId, factoryAddress: getActiveFactoryAddress() };
   const signature = await provider.request({

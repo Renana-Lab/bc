@@ -43,6 +43,7 @@ import {
 import { publishActiveAuctions } from "../../real_ethereum/activeAuctionRegistry";
 import { getWalletSessionAccount, subscribeToWalletSession } from "../../telemetry/walletSession";
 import Layout from "../../components/Layout";
+import LotteryBanner from "../../components/LotteryBanner";
 import { preserveAuctionUserState } from "./auctionVisualState";
 import { finalizeAuctionIfReady } from "../../real_ethereum/autoFinalize";
 import { observeAuctions } from "../../real_ethereum/auctionObserver.mjs";
@@ -2001,6 +2002,7 @@ function AuctionsListPage() {
   return (
     <Layout>
       <div className={`${styles.page} ${intro ? styles.intro : ""}`}>
+        <LotteryBanner address={currentUserAddress} canCheckChain={!loading} />
         <div className={styles.createAuction}>
           <div className={styles.introduction}>
             <div className={styles.introductionText}>
