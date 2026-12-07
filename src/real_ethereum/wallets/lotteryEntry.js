@@ -1,6 +1,7 @@
 import { hexlify, toUtf8Bytes } from "ethers";
 import { getEthereumProvider } from "../ethereumProvider";
 import { getActiveFactoryAddress } from "../marketConfig";
+import { readOnlyBatchCall, readOnlyCall } from "../readOnly";
 import { getTargetNetwork } from "../sapphireNetworks";
 import { DRAW_ID_PATTERN, encodeLotteryCode, lotteryMessage, recoverLotteryAddress } from "./lotteryCode.mjs";
 
@@ -29,6 +30,38 @@ export const rememberBid = (address) => {
 
 export const hasBid = (address) => {
   try { return Boolean(address) && window.localStorage.getItem(bidKey(address)) === "1"; } catch { return false; }
+};
+
+const CHUNK = 15;
+const READ_OPTIONS = { preferInjected: false, allowInjectedFallback: true };
+
+// Asks the chain whether this account bid on any auction of the factory (approvers(address)), newest first. For when the
+// marker is missing: a bid made before this build, or cleared site data. true = it did (and the marker is written),
+// false = every auction answered no, null = unknown (some read failed). Never throws.
+export const checkBidOnChain = async (address) => {
+  try {
+    const options = { ...READ_OPTIONS, factoryAddress: getActiveFactoryAddress() };
+    const campaigns = [...(await readOnlyCall(({ factory }) => factory.methods.getDeployedCampaigns(), undefined, options))].reverse();
+    let unknown = false;
+    for (let start = 0; start < campaigns.length; start += CHUNK) {
+      const slice = campaigns.slice(start, start + CHUNK);
+      let results;
+      try {
+        results = await readOnlyBatchCall(({ campaign }) => slice.map((item) => campaign(item).methods.approvers(address)), undefined, options);
+      } catch {
+        unknown = true;
+        continue;
+      }
+      if (results.some((result) => result.status === "fulfilled" && result.value === true)) {
+        rememberBid(address);
+        return true;
+      }
+      if (results.some((result) => result.status !== "fulfilled")) unknown = true;
+    }
+    return unknown ? null : false;
+  } catch {
+    return null;
+  }
 };
 
 export const createLotteryCode = async ({ address, drawId, provider = getEthereumProvider() }) => {

@@ -346,7 +346,7 @@ class ContributeForm extends Component {
           )}
         </Button>
       </FormControl>
-      {this.state.lotteryAccount && <LotteryCard address={this.state.lotteryAccount} />}
+      {this.state.lotteryAccount && <LotteryCard address={this.state.lotteryAccount} afterBid />}
       </>
     );
   }

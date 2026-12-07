@@ -5,9 +5,9 @@ import { Wallet, getBytes } from "ethers";
 import LotteryCard from "./LotteryCard";
 import ContributeForm from "./ContributeForm";
 import AccountPage from "../pages/Account/AccountPage";
-import { hasBid, rememberBid } from "../real_ethereum/wallets/lotteryEntry";
+import { checkBidOnChain, hasBid, rememberBid } from "../real_ethereum/wallets/lotteryEntry";
 import { recoverLotteryAddress } from "../real_ethereum/wallets/lotteryCode.mjs";
-import { readOnlyCall } from "../real_ethereum/readOnly";
+import { readOnlyBatchCall, readOnlyCall } from "../real_ethereum/readOnly";
 import { getEthereumAccounts, getEthereumProvider } from "../real_ethereum/ethereumProvider";
 import { scanParticipantView } from "../tests/participantWording";
 
@@ -19,7 +19,7 @@ const FORM = "https://docs.google.com/forms/d/e/FORM/viewform?usp=pp_url&entry.1
 const mockSend = jest.fn();
 let mockAccount = "";
 jest.mock("../real_ethereum/campaign", () => () => ({ methods: { contribute: () => ({ send: (...a) => mockSend(...a) }) } }));
-jest.mock("../real_ethereum/readOnly", () => ({ readOnlyCall: jest.fn() }));
+jest.mock("../real_ethereum/readOnly", () => ({ readOnlyCall: jest.fn(), readOnlyBatchCall: jest.fn() }));
 jest.mock("../real_ethereum/ethereumProvider", () => ({ getEthereumAccounts: jest.fn(), getEthereumProvider: jest.fn() }));
 jest.mock("../real_ethereum/marketConfig", () => ({ getActiveFactoryAddress: () => "0x00000000000000000000000000000000000000fa" }));
 jest.mock("./Layout", () => ({ __esModule: true, default: ({ children }) => <div>{children}</div> }));
@@ -87,14 +87,12 @@ test.each([
   expect(request).not.toHaveBeenCalled();
 });
 
-test("an external wallet is only asked to sign after a click", async () => {
+test("only the built-in account is supported: nothing is shown or signed otherwise", async () => {
   process.env.REACT_APP_WALLET_MODE = "metamask";
   render(<LotteryCard address={me.address} />);
   await flush();
+  expect(screen.queryByTestId("lottery-card")).toBeNull();
   expect(request).not.toHaveBeenCalled();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Show my lottery code" })); });
-  await flush();
-  expect(recoverLotteryAddress(shownCode(), context)).toBe(me.address);
 });
 
 test("a signing failure offers a retry; another account's signature is never shown", async () => {
@@ -114,6 +112,14 @@ test("a confirmed bid records it and shows the card outside the bid form, even i
   await placeBid();
   expect(hasBid(me.address)).toBe(true);
   expect(screen.getByTestId("lottery-card").closest("form")).toBeNull();
+  // After a bid the form button is the main action: first, full width and contained, ahead of the code and Copy.
+  expect(screen.getByRole("heading", { name: "Enter the lottery now" })).toBeTruthy();
+  const link = screen.getByRole("link", { name: "Open the lottery form" });
+  expect(link.className).toMatch(/MuiButton-contained/);
+  expect(link.className).toMatch(/MuiButton-fullWidth/);
+  expect(link.compareDocumentPosition(screen.getByLabelText("Lottery code")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy code" }).className).toMatch(/MuiButton-text/);
+  expect(scanParticipantView(screen.getByTestId("lottery-card")).words).toEqual([]);
 });
 
 test("a refused bid shows no card", async () => {
@@ -132,14 +138,60 @@ test("the bid is recorded while the lottery is off, so the Account page offers t
   expect(hasBid(me.address)).toBe(true);
 });
 
-test("the Account page keeps the code for an account that has bid, and only for it", async () => {
-  const page = () => render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><AccountPage /></MemoryRouter>);
-  const first = page();
-  await flush();
-  expect(screen.queryByTestId("lottery-card")).toBeNull();
-  first.unmount();
+const accountPage = () => render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><AccountPage /></MemoryRouter>);
+// A factory with `answers.length` auctions; each answer is what approvers(me) gives there, or an Error for a failed read.
+const chainAnswers = (answers) => {
+  readOnlyCall.mockImplementation(async () => answers.map((_, i) => `auction-${i}`));
+  readOnlyBatchCall.mockImplementation(async (createCalls) => createCalls({
+    campaign: (item) => ({ methods: { approvers: (who) => ({ item, who }) } }),
+  }).map(({ item, who }) => {
+    const answer = answers[Number(item.split("-")[1])];
+    return answer instanceof Error || who !== me.address ? { status: "rejected", reason: answer } : { status: "fulfilled", value: answer };
+  }));
+};
+
+test("the Account page shows the code when the marker is set, without reading the chain", async () => {
   rememberBid(me.address);
-  page();
+  accountPage();
   await flush();
   expect(recoverLotteryAddress(shownCode(), context)).toBe(me.address);
+  expect(screen.getByRole("heading", { name: "Prize lottery" })).toBeTruthy();
+  expect(readOnlyCall).not.toHaveBeenCalled();
+});
+
+test("without the marker the Account page asks the chain, and a bid there shows the code", async () => {
+  // 40 auctions (several batches); the oldest has the bid and one newer read fails.
+  chainAnswers([true, ...Array(38).fill(false), new Error("rpc")]);
+  accountPage();
+  await flush();
+  expect(recoverLotteryAddress(shownCode(), context)).toBe(me.address);
+  expect(hasBid(me.address)).toBe(true);
+});
+
+test.each([
+  ["no bid anywhere", [false, false], false],
+  ["a failed read and no bid found", [false, new Error("rpc")], null],
+])("%s: no card and no marker", async (_label, answers, expected) => {
+  chainAnswers(answers);
+  accountPage();
+  await flush();
+  expect(screen.queryByTestId("lottery-card")).toBeNull();
+  expect(hasBid(me.address)).toBe(false);
+  expect(await checkBidOnChain(me.address)).toBe(expected);
+});
+
+test("an unreachable chain is unknown, not an error", async () => {
+  readOnlyCall.mockRejectedValue(new Error("offline"));
+  accountPage();
+  await flush();
+  expect(screen.queryByTestId("lottery-card")).toBeNull();
+  expect(await checkBidOnChain(me.address)).toBeNull();
+});
+
+test("with the lottery off the Account page reads nothing", async () => {
+  delete process.env.REACT_APP_LOTTERY_FORM_URL;
+  accountPage();
+  await flush();
+  expect(readOnlyCall).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("lottery-card")).toBeNull();
 });

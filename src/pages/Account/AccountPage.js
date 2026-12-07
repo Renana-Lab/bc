@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
 import Layout from "../../components/Layout";
-import LotteryCard from "../../components/LotteryCard";
+import LotteryCard, { useHasBid } from "../../components/LotteryCard";
 import { useMetaMask } from "../../Context/Context";
 import { getDefaultBudget, subscribeToBudgetChanges } from "../../real_ethereum/budget";
 import { shortIdentifier } from "../../real_ethereum/wallets/participantCopy";
-import { hasBid } from "../../real_ethereum/wallets/lotteryEntry";
 import { isInvisibleWalletMode } from "../../real_ethereum/wallets/walletMode.mjs";
 import styles from "./account.module.scss";
 
@@ -21,6 +20,7 @@ const Row = ({ label, children, className = "" }) => (
 function AccountPage() {
   const { account } = useMetaMask();
   const [budget, setBudget] = useState(null);
+  const canEnterLottery = useHasBid(account);
 
   useEffect(() => {
     let active = true;
@@ -46,7 +46,7 @@ function AccountPage() {
         </Row>
         <Row label="Role">User</Row>
         <Row label="Budget" className={styles.budget}>{budget ?? "—"}</Row>
-        {hasBid(account) && <LotteryCard address={account} />}
+        {canEnterLottery && <LotteryCard address={account} />}
       </div>
     </Layout>
   );
