@@ -577,33 +577,77 @@ is stored on a server, and it cannot be made up for someone else's account. The 
 | `REACT_APP_LOTTERY_DRAW_ID` | an id for this draw: letters, digits, `. _ ~ -`, up to 64 (use a new one for each draw) |
 
 Set them for the branch build and rebuild. The card is hidden if either is missing or invalid. Remove them (and close the
-form) when entries close. Bids are remembered by the browser from the first build that includes this feature; someone who
-only bid before that build sees the code after their next accepted bid.
+form) when entries close. The browser remembers an accepted bid; when it has no such note (a bid made before this build,
+or cleared site data) the Account page asks the chain, and shows nothing if it cannot get an answer.
 
 ### 3. Run the draw
 
-1. In the form: Responses -> Download responses (.csv), and unzip. Do not re-save the file in a spreadsheet.
-2. List the lab's, bots' and testers' wallet addresses in a text file, one per line (`#` starts a comment). Include the
-   seller bot addresses (`SELLER_BOT_ADDRESSES`) and every bot or test wallet that has bid. The factory owner and admins
-   are excluded automatically.
+Keep everything with names or phone numbers in `lottery-data/` (ignored by git):
+
+1. In the form: Responses -> Download responses (.csv), unzip, and save it as `lottery-data/entries.csv`. Do not re-save
+   the file in a spreadsheet.
+2. List the lab's, bots' and testers' wallet addresses in `lottery-data/exclude.txt`, one per line (`#` starts a comment).
+   Include the seller bot addresses (`SELLER_BOT_ADDRESSES`) and every bot or test wallet that has bid. The factory owner
+   and admins are excluded automatically.
 3. Run (no keys, no AWS; read-only on chain):
 
 ```powershell
-npm run lottery:draw -- --csv lottery-entries.csv --draw-id <draw id> --factory <factory address> --country-code 972 --exclude lottery-exclude.txt
+npm run lottery:draw -- --csv lottery-data/entries.csv --draw-id <draw id> --factory <factory address> --country-code 972 --exclude lottery-data/exclude.txt --seed <public value>
 ```
 
-`--draw-id` and `--factory` must be the ones of the build participants used, or no code will match. `--country-code` is
-used to compare local and international forms of one phone number. Other options: `--network sapphire-localnet`,
-`--rpc-url`, `--out <folder>`, and `--name-column` / `--phone-column` / `--code-column` / `--email-column` if the form
-uses other titles.
+`--draw-id` and `--factory` must be the ones of the build participants used, or no code will match (the script warns when
+most codes match no bidder). `--country-code` is used to compare local and international forms of one phone number. Other
+options: `--block <number>`, `--network sapphire-localnet`, `--rpc-url`, `--out <folder>`, and `--name-column` /
+`--phone-column` / `--code-column` / `--email-column` if the form uses other titles (a Hebrew form or export does). The
+email column is optional.
 
-An entry is rejected for: a missing name, an unusable phone, a repeated phone or wallet, a code that is not valid for this
-draw, a wallet with no bid on any auction of that factory, or an excluded wallet. The winner is picked at random from the
-rest, and their name, phone and email are printed. A record with the export's SHA-256, the time, the rejected row numbers
-and the winning row and address (no names or contacts) is written to `lottery-results/`.
+An entry is rejected for: a missing name, an unusable phone, a repeated wallet, a code that is not valid for this draw, a
+wallet with no bid on any auction of that factory, or an excluded wallet. A repeated phone rejects every entry that has
+it, counting only entries whose code stands (valid, bid, not excluded), so a junk entry cannot knock someone out. Row
+numbers are line numbers of the CSV file. The winner is picked at random from the rest, and their name, phone and email
+are printed.
 
-If the winner fails the ID or phone check, run it again with `--disqualify-row <row>` (repeat the option for each earlier
-winner). Every run writes a new record, so redraws stay visible. After delivery, delete the form responses, any linked
-sheet and the downloaded files.
+Each run writes a record to `lottery-data/results/` with no names or contacts: the time, the block every chain read used,
+the SHA-256 of the export and of the exclusion list, rejected and eligible row numbers, the SHA-256 of the eligible
+addresses, the seed, the chosen index, and the winning row and address.
+
+### Making the draw reproducible (`--seed`)
+
+Without `--seed` the pick is a fresh random number that nobody can repeat. With it:
+
+- `eligibleListHash` = SHA-256 of the eligible addresses in lower case, sorted, joined with a newline (no final newline)
+- `chosenIndex` = SHA-256(seed + eligibleListHash), read as a number, modulo the number of eligible entries
+- the winner is the address at that position (from 0) in the sorted list
+
+Use a value that nobody controls and that does not exist yet when entries close, for example the `randomness` of a future
+[drand](https://drand.love) round:
+
+1. Before entries close, announce the round: for a time after closing, it is
+   `floor((unix time - 1595431050) / 30) + 1`.
+
+```powershell
+[math]::Floor(([DateTimeOffset]::Parse('2027-01-15T12:00:00Z').ToUnixTimeSeconds() - 1595431050) / 30) + 1
+```
+
+2. After closing and **before that round's time**, download the CSV, finish the exclusion list and publish both hashes, so
+   the list cannot be adjusted once the value is known:
+
+```powershell
+Get-FileHash lottery-data/entries.csv, lottery-data/exclude.txt
+```
+
+3. After that time, take the value and pass it as `--seed`:
+
+```powershell
+(Invoke-RestMethod https://api.drand.sh/public/<round>).randomness
+```
+
+Anyone given the record can check the index from `seed`, `eligibleAddressesSha256` and the number of `eligibleRows`.
+Checking that the list itself is right needs the export; rerun with the same files, `--seed` and `--block` (an RPC may not
+keep old blocks forever).
+
+If the winner fails the ID or phone check, run it again with the same seed and `--disqualify-row <row>` (repeat the option
+for each earlier winner). Every run writes a new record, so redraws stay visible. After delivery, delete the form
+responses, any linked sheet and everything in `lottery-data/` except the records.
 
 Tests: `npm run lottery:test` and `npm test -- --watchAll=false LotteryCard`.

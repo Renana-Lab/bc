@@ -36,6 +36,7 @@ yarn-error.log*
 /faucet-pids-*.csv
 
 # Lottery entries and draw records (the export holds names and phone numbers)
+/lottery-data/
 /lottery-results
 /lottery-*.csv
 /lottery-*.txt
