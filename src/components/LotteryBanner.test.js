@@ -5,6 +5,7 @@ import { Wallet, getBytes } from "ethers";
 import AuctionsListPage from "../pages/AuctionsList/AuctionsListPage";
 import LotteryBanner from "./LotteryBanner";
 import { forgetBidChecks, rememberBid } from "../real_ethereum/wallets/lotteryEntry";
+import { useHasBid } from "./LotteryCard";
 import { recoverLotteryAddress } from "../real_ethereum/wallets/lotteryCode.mjs";
 import { readOnlyBatchCall, readOnlyCall } from "../real_ethereum/readOnly";
 import { getEthereumProvider } from "../real_ethereum/ethereumProvider";
@@ -20,8 +21,9 @@ const context = { drawId: "draw-1", chainId: 23295, factoryAddress: FACTORY };
 jest.mock("./Layout", () => ({ __esModule: true, default: ({ children }) => <div>{children}</div> }));
 jest.mock("../real_ethereum/readOnly", () => ({ readOnlyCall: jest.fn(), readOnlyBatchCall: jest.fn() }));
 jest.mock("../real_ethereum/ethereumProvider", () => ({ getEthereumAccounts: jest.fn(async () => []), getEthereumProvider: jest.fn() }));
+let mockFactory = "";
 jest.mock("../real_ethereum/marketConfig", () => ({
-  getActiveFactoryAddress: () => "0x00000000000000000000000000000000000000fa",
+  getActiveFactoryAddress: () => mockFactory,
   subscribeToMarketChanges: () => () => {},
 }));
 jest.mock("../real_ethereum/socketFactory", () => ({
@@ -46,6 +48,7 @@ beforeEach(() => {
   process.env.REACT_APP_LOTTERY_FORM_URL = FORM;
   process.env.REACT_APP_LOTTERY_DRAW_ID = "draw-1";
   window.localStorage.clear();
+  mockFactory = FACTORY;
   forgetBidChecks();
   setWalletSessionAccount(account);
   request.mockReset().mockImplementation(async ({ params }) => me.signMessage(getBytes(params[0])));
@@ -97,6 +100,56 @@ test("no banner for someone who never bid, and the chain is not re-read on the n
   expect(banner()).toBeNull();
   expect(readOnlyCall).toHaveBeenCalledTimes(1);
   expect(request).not.toHaveBeenCalled();
+});
+
+test("the list page does not ask about bids until its list has loaded", async () => {
+  mockFactory = "0x00000000000000000000000000000000000000fc"; // no list read left over from another test
+  let loadList;
+  const list = new Promise((resolve) => { loadList = resolve; });
+  readOnlyCall.mockImplementation(() => list);
+  readOnlyBatchCall.mockResolvedValue([]);
+  // The bid check is the only read that avoids the injected provider.
+  const bidChecks = () => readOnlyCall.mock.calls.filter(([, , options]) => options?.preferInjected === false).length;
+  const view = render(inRouter(<AuctionsListPage />));
+  await flush();
+  expect(screen.getByText("Finding the latest auctions")).toBeTruthy();
+  expect(bidChecks()).toBe(0);
+  await act(async () => { loadList([]); });
+  await flush();
+  expect(bidChecks()).toBe(1);
+  view.unmount();
+});
+
+test("a factory change drops the old factory's answer and code", async () => {
+  chainAnswers(true);
+  const view = render(inRouter(<LotteryBanner address={account} canCheckChain />));
+  await flush();
+  const href = () => screen.getByRole("link", { name: "Open the lottery form" }).getAttribute("href");
+  const before = href();
+
+  mockFactory = "0x00000000000000000000000000000000000000fb";
+  chainAnswers(false);
+  view.rerender(inRouter(<LotteryBanner address={account} canCheckChain />));
+  await flush();
+  expect(banner()).toBeNull();
+
+  rememberBid(account); // a bid on the new factory
+  view.rerender(inRouter(<LotteryBanner address={account} canCheckChain />));
+  await flush();
+  expect(href()).not.toBe(before);
+  expect(recoverLotteryAddress(new URL(href()).searchParams.get("entry.1"), { ...context, factoryAddress: mockFactory })).toBe(me.address);
+});
+
+test("only the banner reuses a \"no bid\" answer: the Account page's check reads the chain again", async () => {
+  const Probe = () => <span>{String(useHasBid(account))}</span>;
+  chainAnswers(false);
+  const first = render(inRouter(<LotteryBanner address={account} canCheckChain />));
+  await flush();
+  first.unmount();
+  chainAnswers(true); // the bid arrived although this browser never got its receipt
+  render(<Probe />);
+  await flush();
+  expect(screen.getByText("true")).toBeTruthy();
 });
 
 test("the button waits for the code, and offers a retry if signing fails", async () => {

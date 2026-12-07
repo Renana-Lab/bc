@@ -32,7 +32,7 @@ const Banner = ({ address }) => {
 // A reminder for participants who already bid (same check as the Account page). Draws nothing for anyone else, or while
 // the lottery is off; the page never waits for it.
 const LotteryBanner = ({ address, canCheckChain }) => {
-  const eligible = useHasBid(address, { canCheckChain });
+  const eligible = useHasBid(address, { canCheckChain, cached: true });
   return eligible ? <Banner address={address} /> : null;
 };
 

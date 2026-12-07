@@ -48,9 +48,18 @@ afterEach(() => {
 });
 
 const shownCode = () => screen.getByLabelText("Lottery code").value;
-const bidForm = (props) => render(
-  <ContributeForm address="0xabc" endTime={Math.floor(Date.now() / 1000) + 600} minimumContribution="10" highestBid="50" userBid={0} remainingBudget="200" {...props} />,
-);
+// The bid form with the card next to it, wired as on the auction page (see ShowAuctionPage.lottery.test.js).
+const BidWithCard = (props) => {
+  const [bid, setBid] = React.useState({ account: "", number: 0 });
+  return (
+    <>
+      <ContributeForm address="0xabc" endTime={Math.floor(Date.now() / 1000) + 600} minimumContribution="10" highestBid="50" userBid={0} remainingBudget="200"
+        onBidConfirmed={(account) => setBid((previous) => ({ account, number: previous.number + 1 }))} {...props} />
+      {bid.account && <LotteryCard address={bid.account} bidNumber={bid.number} afterBid />}
+    </>
+  );
+};
+const bidForm = (props) => render(<BidWithCard {...props} />);
 const placeBid = async () => {
   fireEvent.change(screen.getByLabelText("Total Bid"), { target: { value: "60" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Submit your bid" })); });
@@ -108,10 +117,12 @@ test("a signing failure offers a retry; another account's signature is never sho
 });
 
 test("a confirmed bid records it and shows the card outside the bid form, even if the follow-up fails", async () => {
+  jest.spyOn(console, "warn").mockImplementation(() => {});
   bidForm({ onSuccessfulBid: async () => { throw new Error("refresh failed"); } });
   expect(screen.queryByTestId("lottery-card")).toBeNull();
   await placeBid();
   expect(hasBid(me.address)).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull(); // the bid went through
   expect(screen.getByTestId("lottery-card").closest("form")).toBeNull();
   // After a bid the form button is the main action: first, full width and contained, ahead of the code and Copy.
   expect(screen.getByRole("heading", { name: "Enter the lottery now" })).toBeTruthy();
@@ -145,7 +156,8 @@ test("the card appears on the receipt, without waiting for the auction refresh o
   await flush();
   expect(onSuccessfulBid).toHaveBeenCalled();
   expect(screen.getByTestId("lottery-card")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe("Preparing your code...");
+  expect(screen.getByText("Preparing your code...")).toBeTruthy();
+  expect(screen.getByText("Bid placed successfully!")).toBeTruthy(); // already there when the card is scrolled to
 
   await act(async () => { sign(); });
   await flush();
@@ -177,6 +189,10 @@ test("after a bid the card is scrolled into view; on the Account page it is not"
     await placeBid();
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest" });
     expect(scrollIntoView.mock.instances[scrollIntoView.mock.instances.length - 1]).toBe(screen.getByTestId("lottery-card"));
+
+    scrollIntoView.mockClear();
+    await placeBid(); // the card is already there
+    expect(scrollIntoView).toHaveBeenCalled();
   } finally {
     delete Element.prototype.scrollIntoView;
   }

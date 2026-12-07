@@ -21,7 +21,7 @@ export const lotteryFormLink = (formUrl, code) => formUrl.replace(FORM_CODE_PLAC
 
 // The marker only decides whether the card is offered; the draw checks the bid on chain. It is written even while the
 // lottery is not configured, so people who bid earlier still find their code once it is switched on.
-const bidKey = (address) =>
+export const bidKey = (address) =>
   `data-market:has-bid:${getTargetNetwork().chainId}:${String(getActiveFactoryAddress()).toLowerCase()}:${String(address).toLowerCase()}`;
 
 export const rememberBid = (address) => {

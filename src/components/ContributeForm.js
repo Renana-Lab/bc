@@ -15,7 +15,6 @@ import Tooltip from "@mui/material/Tooltip";
 import IconButton from "@mui/material/IconButton";
 import { chainNowMs, subscribeChainClock, BID_SAFETY_MARGIN_MS } from "../real_ethereum/chainClock";
 import { rememberBid } from "../real_ethereum/wallets/lotteryEntry";
-import LotteryCard from "./LotteryCard";
 
 
   const ERROR_OUTBID = "You were outbid by another user";
@@ -76,7 +75,6 @@ class ContributeForm extends Component {
     error: false,
     weiInfoClicked: false,
     clockTick: 0,
-    lotteryAccount: "",
   };
 
   componentDidMount() {
@@ -111,6 +109,7 @@ class ContributeForm extends Component {
       address,
       remainingBudget,
       onSuccessfulBid,
+      onBidConfirmed,
       userBid = 0,
     } = this.props;
     const campaign = Campaign(address);
@@ -212,27 +211,29 @@ class ContributeForm extends Component {
         from: connectedAccount,
         value: additionalBid.toString(),
       });
-      // The bid is confirmed from here on: record it before any follow-up work that could fail.
+      // The bid is confirmed from here on: record it and say so before any follow-up work. The page shows the lottery
+      // card, which must outlive this form (it is removed when the auction ends).
       rememberBid(connectedAccount);
-      this.setState({ lotteryAccount: connectedAccount });
+      this.setState({ bidAmount: "", successMessage: "Bid placed successfully!" });
+      onBidConfirmed?.(connectedAccount);
       const bidRecordedEvent = Array.isArray(receipt?.events?.BidRecorded)
         ? receipt.events.BidRecorded[0]
         : receipt?.events?.BidRecorded;
       const budgetAfter = bidRecordedEvent?.returnValues?.budgetAfter;
 
-      await onSuccessfulBid?.({
-        totalBid: newBid.toString(),
-        additionalBid: additionalBid.toString(),
-        budgetAfter,
-        address,
-        receipt,
-      });
+      try {
+        await onSuccessfulBid?.({
+          totalBid: newBid.toString(),
+          additionalBid: additionalBid.toString(),
+          budgetAfter,
+          address,
+          receipt,
+        });
+      } catch (error) {
+        console.warn("Update after the bid failed:", error); // not a failed bid
+      }
 
-      this.setState({
-        bidAmount: "",
-        transactionIsLoading: false,
-        successMessage: "Bid placed successfully!",
-      });
+      this.setState({ transactionIsLoading: false });
     } catch (err) {
 
         const message = describeBidError(err, Number(endTime + "000") < chainNowMs());
@@ -268,7 +269,6 @@ class ContributeForm extends Component {
     const bidWindowClosed = remainingMs !== null && remainingMs < BID_SAFETY_MARGIN_MS;
 
     return (
-      <>
       <FormControl component="form" fullWidth noValidate onSubmit={this.onSubmit}>
         <div className={styles.tooltip}>
           <label className={styles.tooltiplabe} htmlFor="total-bid">
@@ -346,8 +346,6 @@ class ContributeForm extends Component {
           )}
         </Button>
       </FormControl>
-      {this.state.lotteryAccount && <LotteryCard address={this.state.lotteryAccount} afterBid />}
-      </>
     );
   }
 }
