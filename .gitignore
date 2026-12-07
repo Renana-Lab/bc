@@ -34,3 +34,8 @@ yarn-error.log*
 
 # Faucet participant code lists (contain raw codes)
 /faucet-pids-*.csv
+
+# Lottery entries and draw records (the export holds names and phone numbers)
+/lottery-results
+/lottery-*.csv
+/lottery-*.txt

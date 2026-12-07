@@ -548,3 +548,62 @@ Manual smoke test:
 Fallback addresses are currently defined in `src/real_ethereum/marketConfig.js`. Treat those as defaults, not as the only source of truth. Production builds should get explicit `REACT_APP_REAL_FACTORY_ADDRESS` and `REACT_APP_DEV_FACTORY_ADDRESS` values from env.
 
 At the time this README was rewritten, `.env.production` included a public dev factory address. Check the actual deployed environment before assuming the live site is using the same value.
+
+## Prize lottery
+
+A participant who has had a bid accepted sees a **participation code** (below the bid form, and later on the Account page)
+with a link to a Google Form. The code is their account's signature over the draw id, chain id and factory address: nothing
+is stored on a server, and it cannot be made up for someone else's account. The existing admin "Prize draw" card and
+`/prize` endpoints are not used by this lottery; leave no winner published.
+
+### 1. Create the Google Form
+
+1. Add three required **Short answer** questions, titled exactly `Full name`, `Phone` and `Participation code`.
+2. Settings -> Responses: **Collect email addresses: Verified**, and turn **Limit to 1 response** on. Leave response editing off.
+3. Write the rules in the form description: one entry per person and per phone number (every copy of a repeated number or
+   code is disqualified), the closing date, the winner must answer on the entered phone and show ID matching the entered
+   name, otherwise another entry is drawn, and entries are deleted after the prize is delivered.
+4. Get the pre-filled link: the three-dot menu -> **Get pre-filled link**, type `CODE` into `Participation code` only,
+   press **Get link** and copy it. Replace `CODE` at the end with `{code}`:
+   `https://docs.google.com/forms/d/e/<form id>/viewform?usp=pp_url&entry.<number>={code}`
+5. Optional, after step 4: on `Participation code`, add response validation -> Regular expression -> Matches:
+   `\s*L1-[A-Za-z0-9_-]{86}\s*`
+
+### 2. Switch the card on (build settings)
+
+| Variable | Value |
+|---|---|
+| `REACT_APP_LOTTERY_FORM_URL` | the `https://` link from step 4, containing `{code}` |
+| `REACT_APP_LOTTERY_DRAW_ID` | an id for this draw: letters, digits, `. _ ~ -`, up to 64 (use a new one for each draw) |
+
+Set them for the branch build and rebuild. The card is hidden if either is missing or invalid. Remove them (and close the
+form) when entries close. Bids are remembered by the browser from the first build that includes this feature; someone who
+only bid before that build sees the code after their next accepted bid.
+
+### 3. Run the draw
+
+1. In the form: Responses -> Download responses (.csv), and unzip. Do not re-save the file in a spreadsheet.
+2. List the lab's, bots' and testers' wallet addresses in a text file, one per line (`#` starts a comment). Include the
+   seller bot addresses (`SELLER_BOT_ADDRESSES`) and every bot or test wallet that has bid. The factory owner and admins
+   are excluded automatically.
+3. Run (no keys, no AWS; read-only on chain):
+
+```powershell
+npm run lottery:draw -- --csv lottery-entries.csv --draw-id <draw id> --factory <factory address> --country-code 972 --exclude lottery-exclude.txt
+```
+
+`--draw-id` and `--factory` must be the ones of the build participants used, or no code will match. `--country-code` is
+used to compare local and international forms of one phone number. Other options: `--network sapphire-localnet`,
+`--rpc-url`, `--out <folder>`, and `--name-column` / `--phone-column` / `--code-column` / `--email-column` if the form
+uses other titles.
+
+An entry is rejected for: a missing name, an unusable phone, a repeated phone or wallet, a code that is not valid for this
+draw, a wallet with no bid on any auction of that factory, or an excluded wallet. The winner is picked at random from the
+rest, and their name, phone and email are printed. A record with the export's SHA-256, the time, the rejected row numbers
+and the winning row and address (no names or contacts) is written to `lottery-results/`.
+
+If the winner fails the ID or phone check, run it again with `--disqualify-row <row>` (repeat the option for each earlier
+winner). Every run writes a new record, so redraws stay visible. After delivery, delete the form responses, any linked
+sheet and the downloaded files.
+
+Tests: `npm run lottery:test` and `npm test -- --watchAll=false LotteryCard`.

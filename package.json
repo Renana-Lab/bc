@@ -69,7 +69,9 @@
     "sapphire:test:wallets": "node --test scripts/sapphire/walletModes.test.mjs",
     "sapphire:test:gasless": "node --test scripts/sapphire/gasless/gaslessFeasibility.test.mjs",
     "faucet:test": "node --test scripts/faucet/faucetHandler.test.mjs scripts/faucet/dynamoStore.test.mjs scripts/faucet/template.test.mjs scripts/faucet/adminAuth.test.mjs scripts/faucet/adminWalletAuth.test.mjs scripts/faucet/adminPayouts.test.mjs scripts/faucet/sweep.test.mjs scripts/faucet/inbox.test.mjs scripts/faucet/sellerJob.test.mjs scripts/faucet/sellerStore.test.mjs scripts/faucet/sellerAdmin.test.mjs scripts/faucet/prize.test.mjs scripts/faucet/readOnly.test.mjs",
-    "faucet:test:flow": "node --test scripts/faucet/faucetFlow.test.mjs"
+    "faucet:test:flow": "node --test scripts/faucet/faucetFlow.test.mjs",
+    "lottery:draw": "node scripts/lottery/draw.mjs",
+    "lottery:test": "node --test scripts/lottery/draw.test.mjs"
   },
   "eslintConfig": {
     "env": {
