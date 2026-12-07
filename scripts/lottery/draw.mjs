@@ -1,5 +1,5 @@
 // Runs the lottery draw on the operator's computer. Read-only on chain; no AWS, no private key.
-//   npm run lottery:draw -- --csv entries.csv --draw-id spring-2027 --factory 0x... --country-code 972 --exclude lab-wallets.txt
+//   npm run lottery:draw -- --csv lottery-data/entries.csv --draw-id spring-2027 --factory 0x... --country-code 972 --exclude lottery-data/exclude.txt
 // See "Prize lottery" in README.md.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,8 +20,9 @@ const FACTORY_ABI = [
   "function isAdmin(address) view returns (bool)",
   "function owner() view returns (address)",
 ];
-const CAMPAIGN_ABI = ["function approversCount() view returns (uint256)", "function addresses(uint256) view returns (address)"];
+const CAMPAIGN_ABI = ["function getAddresses() view returns (address[])"];
 const ATTEMPTS = 4;
+const CONCURRENCY = 4; // auctions read at the same time (public RPCs rate-limit)
 
 const retry = async (read, delayMs) => {
   for (let attempt = 1; ; attempt += 1) {
@@ -32,25 +33,38 @@ const retry = async (read, delayMs) => {
   }
 };
 
-// All bidders of every auction of the factory. Auctions on an earlier factory are not included.
-export const createChainReader = ({ provider, factoryAddress, delayMs = 1000, log = () => {} }) => {
+// All bidders of every auction of the factory as of one block. Auctions on an earlier factory are not included.
+export const createChainReader = ({ provider, factoryAddress, blockTag, delayMs = 1000, log = () => {} }) => {
   const factory = new Contract(factoryAddress, FACTORY_ABI, provider);
+  const at = { blockTag };
+  let owner = null;
   return {
     async bidders() {
-      const campaigns = await retry(() => factory.getDeployedCampaigns(), delayMs);
+      const campaigns = await retry(() => factory.getDeployedCampaigns(at), delayMs);
       const bidders = new Set();
-      for (const [index, address] of campaigns.entries()) {
-        const campaign = new Contract(address, CAMPAIGN_ABI, provider);
-        const count = Number(await retry(() => campaign.approversCount(), delayMs));
-        for (let i = 0; i < count; i += 1) bidders.add((await retry(() => campaign.addresses(i), delayMs)).toLowerCase());
-        if ((index + 1) % 25 === 0) log(`Read ${index + 1} of ${campaigns.length} auctions...`);
-      }
-      log(`Read ${campaigns.length} auctions, ${bidders.size} distinct bidders.`);
+      let next = 0;
+      let failed = false;
+      const worker = async () => {
+        while (!failed && next < campaigns.length) {
+          const index = next;
+          next += 1;
+          const campaign = new Contract(campaigns[index], CAMPAIGN_ABI, provider);
+          try {
+            for (const address of await retry(() => campaign.getAddresses(at), delayMs)) bidders.add(address.toLowerCase());
+          } catch (error) {
+            failed = true;
+            throw error;
+          }
+          if ((index + 1) % 25 === 0) log(`Read ${index + 1} of ${campaigns.length} auctions...`);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, campaigns.length) }, worker));
+      log(`Read ${campaigns.length} auctions at block ${blockTag}, ${bidders.size} distinct bidders.`);
       return bidders;
     },
     async isStaff(address) {
-      const owner = await retry(() => factory.owner(), delayMs);
-      return owner.toLowerCase() === address.toLowerCase() || retry(() => factory.isAdmin(address), delayMs);
+      owner ??= await retry(() => factory.owner(at), delayMs);
+      return owner.toLowerCase() === address.toLowerCase() || retry(() => factory.isAdmin(address, at), delayMs);
     },
   };
 };
@@ -63,7 +77,9 @@ const OPTIONS = {
   exclude: { type: "string" },
   network: { type: "string", default: "sapphire-testnet" },
   "rpc-url": { type: "string" },
-  out: { type: "string", default: "lottery-results" },
+  out: { type: "string", default: "lottery-data/results" },
+  seed: { type: "string" },
+  block: { type: "string" },
   "disqualify-row": { type: "string", multiple: true, default: [] },
   "name-column": { type: "string" },
   "phone-column": { type: "string" },
@@ -86,6 +102,10 @@ export const runDraw = async (argv, { log = console.log, now = () => new Date() 
     return Number(value);
   });
 
+  const { seed } = values;
+  if (seed !== undefined && !seed.trim()) throw new Error("--seed must not be empty.");
+  if (values.block !== undefined && !/^[1-9][0-9]*$/.test(values.block)) throw new Error("--block takes a block number.");
+
   const csvBytes = readFileSync(values.csv);
   const excludeBytes = readFileSync(values.exclude);
   const excluded = parseAddressList(excludeBytes.toString("utf8"));
@@ -98,19 +118,22 @@ export const runDraw = async (argv, { log = console.log, now = () => new Date() 
   request.timeout = 20_000;
   const provider = new JsonRpcProvider(request, network.chainId, { staticNetwork: true, batchMaxCount: 1 });
   let results;
+  let blockNumber;
   try {
     const chainId = Number(await retry(() => provider.send("eth_chainId", []), 1000));
     if (chainId !== network.chainId) throw new Error(`The RPC is on chain ${chainId}, not ${network.chainId} (${values.network}).`);
-    if ((await provider.getCode(factoryAddress)) === "0x") throw new Error("There is no contract at --factory on this network.");
+    // One block for every read, so a bid placed while the script runs cannot change the outcome.
+    blockNumber = values.block ? Number(values.block) : await retry(() => provider.getBlockNumber(), 1000);
+    if ((await retry(() => provider.getCode(factoryAddress, blockNumber), 1000)) === "0x") throw new Error("There is no contract at --factory on this network.");
     results = await evaluateEntries({
       entries, context: { drawId, chainId, factoryAddress }, countryCode: values["country-code"], excluded, disqualifiedRows,
-      chain: createChainReader({ provider, factoryAddress, log }),
+      chain: createChainReader({ provider, factoryAddress, blockTag: blockNumber, log }),
     });
   } finally {
     provider.destroy();
   }
 
-  const winner = pickWinner(results);
+  const { winner, chosenIndex, eligibleAddressesSha256 } = pickWinner(results, { seed });
   const eligible = results.filter((entry) => entry.reasons.length === 0);
   const rejected = results.filter((entry) => entry.reasons.length > 0);
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -121,12 +144,16 @@ export const runDraw = async (argv, { log = console.log, now = () => new Date() 
     drawnAt: now().toISOString(),
     chainId: network.chainId,
     factoryAddress,
+    blockNumber,
     exportSha256: sha256(csvBytes),
     exclusionListSha256: sha256(excludeBytes),
     entries: results.length,
     eligibleRows: eligible.map((entry) => entry.row),
     rejected: rejected.map((entry) => ({ row: entry.row, reasons: entry.reasons })),
     disqualifiedByOperator: disqualifiedRows,
+    eligibleAddressesSha256,
+    seed: seed ?? null,
+    chosenIndex,
     winner: winner ? { row: winner.row, address: winner.address } : null,
   };
   mkdirSync(values.out, { recursive: true });
@@ -143,9 +170,17 @@ export const runDraw = async (argv, { log = console.log, now = () => new Date() 
   }
   for (const rows of names.values()) if (rows.length > 1) log(`Check by hand: rows ${rows.join(", ")} have the same name (still eligible).`);
   if (earlier.length) log(`Note: ${earlier.length} earlier record(s) for this draw id are in ${values.out}.`);
-  if (winner) log(`\nWINNER: row ${winner.row}\n  name:  ${winner.name}\n  phone: ${winner.phone}\n  email: ${winner.email}`);
+  if (winner) log(`\nWINNER: row ${winner.row}\n  name:  ${winner.name}\n  phone: ${winner.phone}\n  email: ${winner.email || "(not in the export)"}`);
   else log("\nNo eligible entry: nobody was drawn.");
   log(`\nRecord: ${recordPath}`);
+  // A wrong --draw-id or --factory makes well-formed codes recover to unrelated addresses, so they show up as no_bid.
+  const unmatched = results.filter((entry) => entry.reasons.includes("invalid_code") || entry.reasons.includes("no_bid")).length;
+  if (unmatched >= 3 && unmatched * 2 > results.length) {
+    const bar = "!".repeat(78);
+    log(`\n${bar}\nWARNING: ${unmatched} of ${results.length} entries have a code that matches no bidder (invalid_code or no_bid).\n` +
+      `--draw-id or --factory is probably wrong: they must be those of the build participants used.\n` +
+      `Do not announce this result before checking them.\n${bar}`);
+  }
   return { record, recordPath, winner };
 };
 
