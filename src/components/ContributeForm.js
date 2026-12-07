@@ -14,6 +14,8 @@ import { Typography } from "@mui/material";
 import Tooltip from "@mui/material/Tooltip";
 import IconButton from "@mui/material/IconButton";
 import { chainNowMs, subscribeChainClock, BID_SAFETY_MARGIN_MS } from "../real_ethereum/chainClock";
+import { rememberBid } from "../real_ethereum/wallets/lotteryEntry";
+import LotteryCard from "./LotteryCard";
 
 
   const ERROR_OUTBID = "You were outbid by another user";
@@ -74,6 +76,7 @@ class ContributeForm extends Component {
     error: false,
     weiInfoClicked: false,
     clockTick: 0,
+    lotteryAccount: "",
   };
 
   componentDidMount() {
@@ -209,6 +212,9 @@ class ContributeForm extends Component {
         from: connectedAccount,
         value: additionalBid.toString(),
       });
+      // The bid is confirmed from here on: record it before any follow-up work that could fail.
+      rememberBid(connectedAccount);
+      this.setState({ lotteryAccount: connectedAccount });
       const bidRecordedEvent = Array.isArray(receipt?.events?.BidRecorded)
         ? receipt.events.BidRecorded[0]
         : receipt?.events?.BidRecorded;
@@ -262,6 +268,7 @@ class ContributeForm extends Component {
     const bidWindowClosed = remainingMs !== null && remainingMs < BID_SAFETY_MARGIN_MS;
 
     return (
+      <>
       <FormControl component="form" fullWidth noValidate onSubmit={this.onSubmit}>
         <div className={styles.tooltip}>
           <label className={styles.tooltiplabe} htmlFor="total-bid">
@@ -339,6 +346,8 @@ class ContributeForm extends Component {
           )}
         </Button>
       </FormControl>
+      {this.state.lotteryAccount && <LotteryCard address={this.state.lotteryAccount} afterBid />}
+      </>
     );
   }
 }

@@ -548,3 +548,110 @@ Manual smoke test:
 Fallback addresses are currently defined in `src/real_ethereum/marketConfig.js`. Treat those as defaults, not as the only source of truth. Production builds should get explicit `REACT_APP_REAL_FACTORY_ADDRESS` and `REACT_APP_DEV_FACTORY_ADDRESS` values from env.
 
 At the time this README was rewritten, `.env.production` included a public dev factory address. Check the actual deployed environment before assuming the live site is using the same value.
+
+## Prize lottery
+
+A participant who has had a bid accepted sees a **participation code** (below the bid form, and later on the Account page)
+with a link to a Google Form. The code is their account's signature over the draw id, chain id and factory address: nothing
+is stored on a server, and it cannot be made up for someone else's account. The existing admin "Prize draw" card and
+`/prize` endpoints are not used by this lottery; leave no winner published.
+
+> **Built-in wallet mode only.** The lottery card and the Account-page recovery work only with the built-in (invisible)
+> local wallet: `REACT_APP_WALLET_MODE=local`, without `REACT_APP_LOCAL_WALLET_PASSPHRASE=required`. In MetaMask /
+> external wallet mode the card is hidden, **including right after a bid**, even when the lottery settings below are set.
+
+### 1. Create the Google Form
+
+1. Add three required **Short answer** questions, titled exactly `Full name`, `Phone` and `Participation code`.
+2. Settings -> Responses: **Collect email addresses: Verified**, and turn **Limit to 1 response** on. Leave response editing off.
+3. Write the rules in the form description: one entry per person and per phone number (every copy of a repeated number or
+   code is disqualified), the closing date, the winner must answer on the entered phone and show ID matching the entered
+   name, otherwise another entry is drawn, and entries are deleted after the prize is delivered.
+4. Get the pre-filled link: the three-dot menu -> **Get pre-filled link**, type `CODE` into `Participation code` only,
+   press **Get link** and copy it. Replace `CODE` at the end with `{code}`:
+   `https://docs.google.com/forms/d/e/<form id>/viewform?usp=pp_url&entry.<number>={code}`
+5. Optional, after step 4: on `Participation code`, add response validation -> Regular expression -> Matches:
+   `\s*L1-[A-Za-z0-9_-]{86}\s*`
+
+### 2. Switch the card on (build settings)
+
+| Variable | Value |
+|---|---|
+| `REACT_APP_LOTTERY_FORM_URL` | the `https://` link from step 4, containing `{code}` |
+| `REACT_APP_LOTTERY_DRAW_ID` | an id for this draw: letters, digits, `. _ ~ -`, up to 64 (use a new one for each draw) |
+
+Set them for the branch build and rebuild. The card is hidden if either is missing or invalid. Remove them (and close the
+form) when entries close. The browser remembers an accepted bid; when it has no such note (a bid made before this build,
+or cleared site data) the Account page asks the chain, and shows nothing if it cannot get an answer.
+
+### 3. Run the draw
+
+Keep everything with names or phone numbers in `lottery-data/` (ignored by git):
+
+1. In the form: Responses -> Download responses (.csv), unzip, and save it as `lottery-data/entries.csv`. Do not re-save
+   the file in a spreadsheet.
+2. List the lab's, bots' and testers' wallet addresses in `lottery-data/exclude.txt`, one per line (`#` starts a comment).
+   Include the seller bot addresses (`SELLER_BOT_ADDRESSES`) and every bot or test wallet that has bid. The factory owner
+   and admins are excluded automatically.
+3. Run (no keys, no AWS; read-only on chain):
+
+```powershell
+npm run lottery:draw -- --csv lottery-data/entries.csv --draw-id <draw id> --factory <factory address> --country-code 972 --exclude lottery-data/exclude.txt --seed <public value>
+```
+
+`--draw-id` and `--factory` must be the ones of the build participants used, or no code will match (the script warns when
+most codes match no bidder). `--country-code` is used to compare local and international forms of one phone number. Other
+options: `--block <number>`, `--network sapphire-localnet`, `--rpc-url`, `--out <folder>`, and `--name-column` /
+`--phone-column` / `--code-column` / `--email-column` if the form uses other titles (a Hebrew form or export does). The
+email column is optional.
+
+An entry is rejected for: a missing name, an unusable phone, a repeated wallet, a code that is not valid for this draw, a
+wallet with no bid on any auction of that factory, or an excluded wallet. A repeated phone rejects every entry that has
+it, counting only entries whose code stands (valid, bid, not excluded), so a junk entry cannot knock someone out. Row
+numbers are line numbers of the CSV file. The winner is picked at random from the rest, and their name, phone and email
+are printed.
+
+Each run writes a record to `lottery-data/results/` with no names or contacts: the time, the block every chain read used,
+the SHA-256 of the export and of the exclusion list, rejected and eligible row numbers, the SHA-256 of the eligible
+addresses, the seed, the chosen index, and the winning row and address.
+
+### Making the draw reproducible (`--seed`)
+
+Without `--seed` the pick is a fresh random number that nobody can repeat. With it:
+
+- `eligibleListHash` = SHA-256 of the eligible addresses in lower case, sorted, joined with a newline (no final newline)
+- `chosenIndex` = SHA-256(seed + eligibleListHash), read as a number, modulo the number of eligible entries
+- the winner is the address at that position (from 0) in the sorted list
+
+Use a value that nobody controls and that does not exist yet when entries close, for example the `randomness` of a future
+[drand](https://drand.love) round:
+
+1. Before entries close, announce the round: for a time after closing, it is
+   `floor((unix time - 1595431050) / 30) + 1`.
+
+```powershell
+[math]::Floor(([DateTimeOffset]::Parse('2027-01-15T12:00:00Z').ToUnixTimeSeconds() - 1595431050) / 30) + 1
+```
+
+2. After closing and **before that round's time**, download the CSV, finish the exclusion list and publish both hashes, so
+   the list cannot be adjusted once the value is known:
+
+```powershell
+Get-FileHash lottery-data/entries.csv, lottery-data/exclude.txt
+```
+
+3. After that time, take the value and pass it as `--seed`:
+
+```powershell
+(Invoke-RestMethod https://api.drand.sh/public/<round>).randomness
+```
+
+Anyone given the record can check the index from `seed`, `eligibleAddressesSha256` and the number of `eligibleRows`.
+Checking that the list itself is right needs the export; rerun with the same files, `--seed` and `--block` (an RPC may not
+keep old blocks forever).
+
+If the winner fails the ID or phone check, run it again with the same seed and `--disqualify-row <row>` (repeat the option
+for each earlier winner). Every run writes a new record, so redraws stay visible. After delivery, delete the form
+responses, any linked sheet and everything in `lottery-data/` except the records.
+
+Tests: `npm run lottery:test` and `npm test -- --watchAll=false LotteryCard`.
