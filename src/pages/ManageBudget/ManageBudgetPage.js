@@ -1,5 +1,5 @@
 /* eslint-env es2020 */
-import { flattenAuctionText, splitAuctionText } from "../../utils/auctionText";
+import { splitAuctionText } from "../../utils/auctionText";
 import {
   Button,
   TextField,
