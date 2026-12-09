@@ -581,6 +581,7 @@ function AuctionPageContent() {
       return await retryWithBackoff(readOnce, { shouldStop: () => unmountedRef.current });
     } catch (err) {
       console.error(err);
+      if (unmountedRef.current) return; // the user already left: no error state or toast for a page that is gone
       if (hasLoadedRef.current) {
         // The page already shows data: keep it and warn quietly; the next successful refresh clears the warning.
         dispatch({ type: "SET_WARNING", payload: "Connection issue, retrying..." });

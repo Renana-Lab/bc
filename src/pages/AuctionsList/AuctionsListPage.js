@@ -1949,22 +1949,26 @@ function AuctionsListPage() {
       .map(({ auction }) => auction);
   }, [auctionSearchIndex, viewableAuctions, deferredSearchQuery]);
 
+  const cancelledSet = adminFlags.cancelled;
   const sortClock = sortMode === "ending" || sortMode === "open" ? boundaryClock : 0;
   const sortedAuctions = useMemo(() => {
     if (sortMode === "normal") return searchedAuctions;
 
     const sorted = [...searchedAuctions];
+    // Same rule as the OPEN chip: still before its end time and not cancelled by an admin.
+    const isOpenForSort = (auction) =>
+      Number(auction.endTime) > sortClock && !cancelledSet.has(String(auction.address).toLowerCase());
 
     sorted.sort((a, b) => {
       if (sortMode === "open") {
         // Open auctions first; each group keeps the market order it already has (the sort is stable).
-        const aOpen = Number(a.endTime) > sortClock;
-        const bOpen = Number(b.endTime) > sortClock;
+        const aOpen = isOpenForSort(a);
+        const bOpen = isOpenForSort(b);
         return aOpen === bOpen ? 0 : aOpen ? -1 : 1;
       }
       if (sortMode === "ending") {
-        const aOpen = Number(a.endTime) > sortClock;
-        const bOpen = Number(b.endTime) > sortClock;
+        const aOpen = isOpenForSort(a);
+        const bOpen = isOpenForSort(b);
         if (aOpen !== bOpen) return aOpen ? -1 : 1;
         return Number(a.endTime) - Number(b.endTime);
       }
@@ -1981,7 +1985,7 @@ function AuctionsListPage() {
     });
 
     return sorted;
-  }, [searchedAuctions, sortMode, sortClock]);
+  }, [searchedAuctions, sortMode, sortClock, cancelledSet]);
 
   const viewIsFiltered = Boolean(deferredSearchQuery.trim());
   const loadedAuctionCount = auctionsList.length;

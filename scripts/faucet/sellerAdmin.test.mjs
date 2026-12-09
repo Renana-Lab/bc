@@ -103,6 +103,7 @@ test("POST validation limits", async () => {
   await bad((i) => { item(i).description = "x".repeat(1201); }, "description");
   await bad((i) => { item(i).description = "é".repeat(601); }, "description"); // 1202 bytes
   await bad((i) => { item(i).description = " "; }, "description");
+  await bad((i) => { item(i).description = "\nonly a description"; }, "description"); // empty title
   await bad((i) => { item(i).payload = "x".repeat(2001); }, "payload");
   await bad((i) => { item(i).payload = "é".repeat(1001); }, "payload"); // 2002 bytes
   await bad((i) => { delete item(i).payload; }, "payload");
