@@ -103,11 +103,12 @@ test("a receipt that arrives after the end still shows the card", async () => {
   expect(card()).toBeTruthy();
 });
 
-test("the card stays when the page can no longer be read", async () => {
+test("the card and the loaded page stay when a refresh can no longer read the chain", async () => {
   const confirm = await bid();
   chainDown = true;
   await confirm();
   await advance(30000);
-  expect(screen.getByText("Error fetching auction data")).toBeTruthy();
+  expect(screen.queryByText("Error fetching auction data")).toBeNull();
+  expect(screen.getByTestId("connection-warning").textContent).toBe("Connection issue, retrying...");
   expect(card()).toBeTruthy();
 });

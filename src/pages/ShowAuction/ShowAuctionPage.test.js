@@ -156,6 +156,35 @@ describe("reading the auction can fail for a moment", () => {
   });
 });
 
+describe("a refresh that fails after the page loaded", () => {
+  test("keeps the last good data with a small warning, and clears it when the chain answers again", async () => {
+    retrySettings.attempts = 1;
+    const endTime = Math.floor(Date.now() / 1000) + 600;
+    let down = false;
+    readOnlyCall.mockImplementation(async (fn) => {
+      if (down) throw new Error("rpc down");
+      const spec = fn({ campaign: () => ({ methods: new Proxy({}, { get: (_, method) => () => ({ method }) }) }) });
+      const method = spec?.method;
+      if (method === "getListSummary") return summary(endTime, false);
+      if (method === "getUserAuctionStatus") return [false, "0", false];
+      return [];
+    });
+    renderPage(); await flush();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+    down = true;
+    await act(async () => { jest.advanceTimersByTime(120000); });
+    await flush();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+    expect(screen.getByTestId("connection-warning").textContent).toBe("Connection issue, retrying...");
+    down = false;
+    await act(async () => { jest.advanceTimersByTime(120000); });
+    await flush();
+    expect(screen.queryByTestId("connection-warning")).toBeNull();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+  });
+});
+
 describe("title and description", () => {
   const withText = (text) => readOnlyCall.mockImplementation(async (fn) => {
     const spec = fn({ campaign: () => ({ methods: new Proxy({}, { get: (_, method) => () => ({ method }) }) }) });

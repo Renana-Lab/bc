@@ -46,6 +46,13 @@ describe("auctionPageReducer", () => {
     expect(auctionPageReducer(failed, { type: "SET_LOADING" })).toMatchObject({ loading: true, error: null });
   });
 
+  test("a failed refresh with data on screen only sets a warning, and the next success clears it", () => {
+    const loaded = { loading: false, error: null, warning: null, auction: {}, endTime: 5 };
+    const warned = auctionPageReducer(loaded, { type: "SET_WARNING", payload: "Connection issue, retrying..." });
+    expect(warned).toMatchObject({ warning: "Connection issue, retrying...", error: null, endTime: 5 });
+    expect(auctionPageReducer(warned, { type: "SET_AUCTION_DATA", payload: { endTime: 6 } })).toMatchObject({ warning: null, endTime: 6 });
+  });
+
   test("an error stops the loader", () => {
     expect(auctionPageReducer({ loading: true, error: null }, { type: "SET_ERROR", payload: "boom" })).toMatchObject({ loading: false, error: "boom" });
   });

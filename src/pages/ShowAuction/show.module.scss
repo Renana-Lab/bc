@@ -20,6 +20,19 @@ $border-radius: 2rem;
   overflow-wrap: anywhere;
 }
 
+// Small non-blocking notice when a background refresh failed; the last good data stays on screen.
+.connectionWarning {
+  margin: 0.5rem auto 0;
+  padding: 0.25rem 0.75rem;
+  width: max-content;
+  max-width: 100%;
+  border-radius: 999px;
+  background: #fff4e0;
+  color: #8a5300;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
 // Full description under the title; keeps the line breaks the seller typed.
 .description {
   max-width: 46rem;

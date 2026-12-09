@@ -30,11 +30,14 @@ export const retryWithBackoff = async (task, {
 export const auctionPageReducer = (state, action) => {
   switch (action.type) {
     case "SET_AUCTION_DATA":
-      return { ...state, ...action.payload, loading: false, error: null };
+      return { ...state, ...action.payload, loading: false, error: null, warning: null };
     case "SET_LOADING":
-      return { ...state, loading: true, error: null };
+      return { ...state, loading: true, error: null, warning: null };
     case "SET_ERROR":
       return { ...state, error: action.payload, loading: false };
+    // A refresh failed while the page already shows data: keep the data, flag the problem.
+    case "SET_WARNING":
+      return { ...state, warning: action.payload };
     case "TOGGLE_DIALOG":
       return { ...state, dialogOpen: !state.dialogOpen };
     case "TOGGLE_BIDDING_DIALOG":

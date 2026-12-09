@@ -211,6 +211,14 @@ describe("market parity rows and empty state", () => {
     expect(screen.queryByTestId("auction-excerpt")).toBeNull();
   });
 
+  test("the countdown says Ended until the auction is finalized, then Closed", () => {
+    const first = renderRow(ended(false));
+    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("ENDEDEnded");
+    first.unmount();
+    renderRow(ended(true));
+    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("CLOSEDClosed");
+  });
+
   test("the Closed label uses the market orange", () => {
     renderRow(ended(true));
     const cell = screen.getByText("Closed").closest("td");

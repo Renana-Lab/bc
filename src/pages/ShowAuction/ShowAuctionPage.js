@@ -208,6 +208,7 @@ const initialState = {
   userBid: 0,
   loading: true,
   error: null,
+  warning: null,
 };
 
 function transactionsToCSV(transactions) {
@@ -265,6 +266,7 @@ function AuctionPageContent() {
   const [finalizingPayment, setFinalizingPayment] = useState(false);
   const [state, dispatch] = useReducer(auctionPageReducer, initialState);
   const fetchInFlightRef = useRef(false);
+  const hasLoadedRef = useRef(false);
   const refetchRequestedRef = useRef(false);
   const finalizeRecordsRef = useRef(new Map());
   const runFinalizeRef = useRef(null);
@@ -571,6 +573,7 @@ function AuctionPageContent() {
         };
         loadBudget(); // הפעלה בפועל
       }
+      hasLoadedRef.current = true;
       return Boolean(closed);
     };
 
@@ -578,8 +581,13 @@ function AuctionPageContent() {
       return await retryWithBackoff(readOnce, { shouldStop: () => unmountedRef.current });
     } catch (err) {
       console.error(err);
-      dispatch({ type: "SET_ERROR", payload: "Error fetching auction data" });
-      toast.error("Error fetching auction data");
+      if (hasLoadedRef.current) {
+        // The page already shows data: keep it and warn quietly; the next successful refresh clears the warning.
+        dispatch({ type: "SET_WARNING", payload: "Connection issue, retrying..." });
+      } else {
+        dispatch({ type: "SET_ERROR", payload: "Error fetching auction data" });
+        toast.error("Error fetching auction data");
+      }
     } finally {
       fetchInFlightRef.current = false;
       if (refetchRequestedRef.current) {
@@ -1091,6 +1099,9 @@ function AuctionPageContent() {
 
   return (
     <Layout>
+      {state.warning ? (
+        <p role="status" data-testid="connection-warning" className={showPageStyles.connectionWarning}>{state.warning}</p>
+      ) : null}
       <h1 className={showPageStyles.heading}>{auctionText.title}</h1>
       {auctionText.description ? (
         <p className={showPageStyles.description} data-testid="auction-description">{auctionText.description}</p>

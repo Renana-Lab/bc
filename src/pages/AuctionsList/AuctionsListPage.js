@@ -503,7 +503,7 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
       </TableCell>
       <TableCell align="center" sx={{ color: statusFontColor }} style={{ fontWeight: "bold" }}>
         {auction.isReadPlaceholder ? null : <AuctionStatusChip status={auctionStatus} />}
-        <AuctionCountdown endTime={auction.endTime} />
+        <AuctionCountdown endTime={auction.endTime} closed={Boolean(auction.closed) || cancelled} />
       </TableCell>
       <TableCell align="center" sx={fontSx}>
         {auction.isReadPlaceholder ? "" : formatBidAmount(auction.minimumContribution)}
