@@ -35,7 +35,10 @@ const advance = async (ms) => { await act(async () => { jest.advanceTimersByTime
 let endTime = 0;
 let chainDown = false;
 
+import { retrySettings } from "./fetchRetry";
+
 beforeEach(() => {
+  retrySettings.attempts = 1; // these tests are about the error screen, not the retries
   jest.useFakeTimers();
   process.env.REACT_APP_WALLET_MODE = "local";
   process.env.REACT_APP_LOTTERY_FORM_URL = "https://docs.google.com/forms/d/e/FORM/viewform?entry.1={code}";

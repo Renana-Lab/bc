@@ -20,6 +20,19 @@ $border-radius: 2rem;
   overflow-wrap: anywhere;
 }
 
+// Full description under the title; keeps the line breaks the seller typed.
+.description {
+  max-width: 46rem;
+  margin: 0 auto 0.75rem;
+  padding: 0 1rem;
+  text-align: center;
+  color: #3c4170;
+  font-size: 1.05rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 // Small grey line under the heading. The long address can never widen the cards.
 .subtitle {
   margin: 0 0 1rem;

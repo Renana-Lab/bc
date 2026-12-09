@@ -345,6 +345,13 @@ class ContributeForm extends Component {
             </span>
           )}
         </Button>
+        <Typography
+          variant="caption"
+          data-testid="bid-helper"
+          sx={{ display: "block", marginTop: "0.75rem", color: "#5e638a", textAlign: "center" }}
+        >
+          Minimum bid now: {minimumAccepted}. Your budget is virtual, not real money. After you bid, this page shows whether you are leading.
+        </Typography>
       </FormControl>
     );
   }

@@ -130,9 +130,9 @@ describe("editing", () => {
     await loadWithPassword();
     expect(screen.getByTestId("payload-bytes-bot-1-0").textContent).toMatch(/Stored: 40 bytes\. Leave empty to keep/);
     expect(screen.queryByDisplayValue(/secret/)).toBeNull();
-    expect(screen.getByTestId("desc-bytes-bot-1-0").textContent).toBe("20 / 1200 bytes");
-    fireEvent.change(screen.getByLabelText("Description bot-1 1"), { target: { value: "é".repeat(10) } });
-    expect(screen.getByTestId("desc-bytes-bot-1-0").textContent).toBe("20 / 1200 bytes");
+    expect(screen.getByTestId("desc-bytes-bot-1-0").textContent).toMatch(/^20 \/ 1200 bytes/);
+    fireEvent.change(screen.getByLabelText("Title bot-1 1"), { target: { value: "é".repeat(10) } });
+    expect(screen.getByTestId("desc-bytes-bot-1-0").textContent).toMatch(/^20 \/ 1200 bytes/);
     fireEvent.change(screen.getByLabelText("Payload bot-1 1"), { target: { value: "€€€" } });
     expect(screen.getByTestId("payload-bytes-bot-1-0").textContent).toBe("9 / 2000 bytes");
     fireEvent.change(screen.getByLabelText("Payload bot-1 1"), { target: { value: "" } });
@@ -146,6 +146,21 @@ describe("editing", () => {
     expect(call.config.bots[0]).not.toHaveProperty("balanceWei");
   });
 
+  test("title and description are shown separately, stored as one field, and an over-limit text blocks saving", async () => {
+    const deps = makeDeps();
+    render_(deps);
+    await loadWithPassword();
+    fireEvent.change(screen.getByLabelText("Title bot-1 1"), { target: { value: "Shoe size" } });
+    fireEvent.change(screen.getByLabelText("Description bot-1 1"), { target: { value: "EU men's\nsecond line " } });
+    expect(screen.getByLabelText("Description bot-1 1").value).toBe("EU men's\nsecond line ");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalled());
+    expect(deps.saveSellerBots.mock.calls[0][0].config.bots[0].items[0].description).toBe("Shoe size\nEU men's\nsecond line");
+    fireEvent.change(screen.getByLabelText("Description bot-1 1"), { target: { value: "א".repeat(600) } });
+    expect(screen.getByTestId("desc-bytes-bot-1-0").textContent).toMatch(/^1221 \/ 1200 bytes/);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   test("a bot's running switch, the global switch and a new item are saved", async () => {
     const deps = makeDeps();
     render_(deps);
@@ -153,7 +168,7 @@ describe("editing", () => {
     fireEvent.click(screen.getByLabelText("Seller bots enabled"));
     fireEvent.click(screen.getByLabelText("bot-1 running"));
     fireEvent.click(screen.getByRole("button", { name: "Add item" }));
-    fireEvent.change(screen.getByLabelText("Description bot-1 2"), { target: { value: "second" } });
+    fireEvent.change(screen.getByLabelText("Title bot-1 2"), { target: { value: "second" } });
     fireEvent.change(screen.getByLabelText("Payload bot-1 2"), { target: { value: "data" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalled());

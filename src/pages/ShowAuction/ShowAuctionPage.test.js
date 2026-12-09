@@ -1,5 +1,6 @@
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { retrySettings } from "./fetchRetry";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { getRemainingBudget } from "../AuctionsList/AuctionsListPage";
 import { campaignSocket } from "../../real_ethereum/socketFactory";
@@ -51,6 +52,8 @@ const renderPage = () => render(
 );
 
 beforeEach(() => {
+  retrySettings.attempts = 4;
+  retrySettings.delaysMs = [0, 0, 0];
   jest.useFakeTimers();
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
   getEthereumAccounts.mockResolvedValue([visitor]);
@@ -102,4 +105,77 @@ test("highest bidder and bidding history show configured bidder names", async ()
   expect(screen.queryByText(bot)).toBeNull();
   expect(screen.getByText("Bidder Identifier")).toBeTruthy();
   delete process.env.REACT_APP_BIDDER_NAMES;
+});
+
+describe("reading the auction can fail for a moment", () => {
+  const healthy = (endTime = Math.floor(Date.now() / 1000) + 600) => async (fn) => {
+    const spec = fn({ campaign: () => ({ methods: new Proxy({}, { get: (_, method) => () => ({ method }) }) }) });
+    const method = spec?.method;
+    if (method === "getListSummary") return summary(endTime, false);
+    if (method === "getTransactions") return [];
+    if (method === "getUserAuctionStatus") return [false, "0", false];
+    return null;
+  };
+  const settle = async () => { for (let i = 0; i < 6; i += 1) await act(async () => { jest.advanceTimersByTime(50); await Promise.resolve(); }); };
+
+  test("transient failures are retried and the error never shows", async () => {
+    const ok = healthy();
+    let calls = 0;
+    readOnlyCall.mockImplementation(async (fn) => { calls += 1; if (calls <= 4) throw new Error("rpc not ready"); return ok(fn); });
+    renderPage(); await settle();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("when every attempt fails the error shows, and Try again loads the page", async () => {
+    retrySettings.attempts = 1;
+    const ok = healthy();
+    let down = true;
+    readOnlyCall.mockImplementation(async (fn) => { if (down) throw new Error("rpc down"); return ok(fn); });
+    renderPage(); await settle();
+    expect(screen.getByRole("alert").textContent).toBe("Error fetching auction data");
+    down = false;
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+  });
+
+  test("the error clears by itself as soon as a later refresh succeeds", async () => {
+    retrySettings.attempts = 1;
+    const ok = healthy();
+    let down = true;
+    readOnlyCall.mockImplementation(async (fn) => { if (down) throw new Error("rpc down"); return ok(fn); });
+    renderPage(); await settle();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    down = false;
+    await act(async () => { jest.advanceTimersByTime(120000); });
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Bid form")).toBeTruthy();
+  });
+});
+
+describe("title and description", () => {
+  const withText = (text) => readOnlyCall.mockImplementation(async (fn) => {
+    const spec = fn({ campaign: () => ({ methods: new Proxy({}, { get: (_, method) => () => ({ method }) }) }) });
+    const method = spec?.method;
+    if (method === "getListSummary") return ["1", "0", "0", manager, "0", text, "0x0000000000000000000000000000000000000000", String(Math.floor(Date.now() / 1000) + 600), false];
+    if (method === "getUserAuctionStatus") return [false, "0", false];
+    return [];
+  });
+
+  test("the title is the heading and the description is shown below it", async () => {
+    withText("Shoe size\nEU men's\nworn twice");
+    renderPage(); await flush();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Shoe size");
+    expect(screen.getByTestId("auction-description").textContent).toBe("EU men's\nworn twice");
+  });
+
+  test("an existing auction without a newline is all heading, with no description block", async () => {
+    withText("my shoe size");
+    renderPage(); await flush();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("my shoe size");
+    expect(screen.queryByTestId("auction-description")).toBeNull();
+  });
 });

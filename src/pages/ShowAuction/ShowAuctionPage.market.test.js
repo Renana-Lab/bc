@@ -54,7 +54,10 @@ const renderPage = () => render(
   </MemoryRouter>,
 );
 
+import { retrySettings } from "./fetchRetry";
+
 beforeEach(() => {
+  retrySettings.attempts = 1; // these tests are about the error screen, not the retries
   jest.useFakeTimers();
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
   window.sessionStorage.clear();
