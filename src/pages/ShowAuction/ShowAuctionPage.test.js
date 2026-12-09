@@ -127,6 +127,18 @@ describe("reading the auction can fail for a moment", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  test("a link that is not an address fails at once, without retries", async () => {
+    readOnlyCall.mockImplementation(async () => { throw new Error("should not be called"); });
+    render(
+      <MemoryRouter initialEntries={["/auction/not-an-address"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <Routes><Route path="/auction/:address" element={<ShowAuctionPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    await flush();
+    expect(screen.getByRole("alert").textContent).toBe("Error fetching auction data");
+    expect(readOnlyCall).not.toHaveBeenCalled();
+  });
+
   test("when every attempt fails the error shows, and Try again loads the page", async () => {
     retrySettings.attempts = 1;
     const ok = healthy();

@@ -4,6 +4,7 @@ import {
   joinAuctionText,
   splitAuctionText,
   validateAuctionText,
+  flattenAuctionText,
 } from "./auctionText";
 
 test("an empty description stores just the title", () => {
@@ -49,4 +50,9 @@ test("the byte limit counts the joined text, including the newline and multi-byt
 
 test("an empty title is rejected", () => {
   expect(validateAuctionText("  \n ", "desc")).toBe("Title is required");
+});
+
+test("flattenAuctionText gives one line with nothing dropped", () => {
+  expect(flattenAuctionText("Title")).toBe("Title");
+  expect(flattenAuctionText("Title" + String.fromCharCode(10) + "line one" + String.fromCharCode(10, 10) + "line two")).toBe("Title | line one line two");
 });

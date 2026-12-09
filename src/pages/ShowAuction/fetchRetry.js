@@ -17,7 +17,7 @@ export const retryWithBackoff = async (task, {
       return await task(attempt);
     } catch (error) {
       lastError = error;
-      if (attempt === attempts || shouldStop()) break;
+      if (attempt === attempts || shouldStop() || error?.permanent) break; // permanent: waiting will not help
       await sleep(delaysMs[Math.min(attempt - 1, delaysMs.length - 1)] ?? 0);
       if (shouldStop()) break;
     }

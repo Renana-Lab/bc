@@ -26,6 +26,13 @@ test("after the last attempt the final error is thrown", async () => {
   expect(task).toHaveBeenCalledTimes(3);
 });
 
+test("a permanent error is not retried", async () => {
+  const task = jest.fn(async () => { throw Object.assign(new Error("bad link"), { permanent: true }); });
+  await expect(retryWithBackoff(task, { attempts: 4, sleep: noSleep })).rejects.toThrow("bad link");
+  expect(task).toHaveBeenCalledTimes(1);
+  expect(noSleep).not.toHaveBeenCalled();
+});
+
 test("it stops retrying once the page is gone", async () => {
   const task = jest.fn(async () => { throw new Error("x"); });
   await expect(retryWithBackoff(task, { attempts: 5, sleep: noSleep, shouldStop: () => true })).rejects.toThrow("x");

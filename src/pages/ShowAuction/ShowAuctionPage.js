@@ -351,6 +351,10 @@ function AuctionPageContent() {
 
     // One read of everything the page shows. It throws on any chain error; the caller retries.
     const readOnce = async () => {
+      if (!/^0x[0-9a-fA-F]*$/.test(String(address))) {
+        // A link that is not an address at all can never load: fail at once instead of after the retries.
+        throw Object.assign(new Error("Invalid auction address"), { permanent: true });
+      }
       const provider = await waitForEthereumProvider();
       if (!provider) {
         navigate("/");
@@ -859,13 +863,13 @@ function AuctionPageContent() {
       interval = setInterval(() => {
         if (!document.hidden) fetchAuctionData();
       }, ACTIVE_AUCTION_POLL_INTERVAL_MS);
-    } else if (!state.closed) {
+    } else if (!state.closed || state.warning) {
       interval = setInterval(() => {
         if (!document.hidden) fetchAuctionData();
       }, ENDED_AUCTION_POLL_INTERVAL_MS);
     }
     return () => interval && clearInterval(interval);
-  }, [fetchAuctionData, isAuctionActive, state.closed]);
+  }, [fetchAuctionData, isAuctionActive, state.closed, state.warning]);
 
   useEffect(() => {
     let bidEvent;

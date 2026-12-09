@@ -1,4 +1,5 @@
 /* eslint-env es2020 */
+import { flattenAuctionText, splitAuctionText } from "../../utils/auctionText";
 import {
   Button,
   TextField,
@@ -1531,8 +1532,8 @@ const ManageBudgetPage = () => {
         return compareWeiDesc(b.highestBid, a.highestBid);
       }
       if (auctionSort === "name-asc") {
-        return String(a.dataDescription || "").localeCompare(
-          String(b.dataDescription || "")
+        return splitAuctionText(a.dataDescription).title.localeCompare(
+          splitAuctionText(b.dataDescription).title
         );
       }
       return a.index - b.index;
@@ -2652,7 +2653,7 @@ const ManageBudgetPage = () => {
                                 variant="body2"
                                 sx={{ fontWeight: 600, color: "#061064" }}
                               >
-                                #{option.index} {option.dataDescription}
+                                #{option.index} {splitAuctionText(option.dataDescription).title}
                               </Typography>
                               {reportLoadAllMarkets && (
                                 <Typography
@@ -3304,7 +3305,7 @@ const ManageBudgetPage = () => {
                               display="block"
                             >
                               Latest:{" "}
-                              {stats.latestAuction?.dataDescription || "No auctions yet"}
+                              {splitAuctionText(stats.latestAuction?.dataDescription).title || "No auctions yet"}
                             </Typography>
                           </>
                         ) : (

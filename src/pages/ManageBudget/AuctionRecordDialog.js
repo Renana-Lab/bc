@@ -177,7 +177,7 @@ const AuctionRecordDialog = ({
                   </Alert>
                 ) : null}
                 <TextField label="Seller address" value={row.manager} InputProps={{ readOnly: true }} />
-                <TextField label="Description" value={row.description} InputProps={{ readOnly: true }} />
+                <TextField label="Description" multiline value={row.description} InputProps={{ readOnly: true }} />
                 <TextField label="Original minimum bid" value={original} InputProps={{ readOnly: true }} />
                 <TextField label="Adjusted minimum bid" value={editable ? minimum : row.minimum} onChange={(event) => setMinimum(event.target.value)} disabled={busy || !editable} inputProps={{ inputMode: "numeric" }} />
                 <TextField label="Closing time" value={row.endTime ? new Date(row.endTime * 1000).toLocaleString() : ""} InputProps={{ readOnly: true }} />

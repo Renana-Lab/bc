@@ -40,3 +40,10 @@ export const validateAuctionText = (title, description, max = AUCTION_TEXT_MAX_B
   }
   return "";
 };
+
+// One line for exports and logs: "title | description" with line breaks collapsed (nothing is dropped).
+export const flattenAuctionText = (text) => {
+  const { title, description } = splitAuctionText(text);
+  const body = description.split(/\s+/).filter(Boolean).join(" ");
+  return body ? `${title} | ${body}` : title;
+};
