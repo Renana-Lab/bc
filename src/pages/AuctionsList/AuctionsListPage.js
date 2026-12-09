@@ -44,6 +44,7 @@ import { publishActiveAuctions } from "../../real_ethereum/activeAuctionRegistry
 import { getWalletSessionAccount, subscribeToWalletSession } from "../../telemetry/walletSession";
 import Layout from "../../components/Layout";
 import LotteryBanner from "../../components/LotteryBanner";
+import HowItWorks from "../../components/HowItWorks";
 import { preserveAuctionUserState } from "./auctionVisualState";
 import { finalizeAuctionIfReady } from "../../real_ethereum/autoFinalize";
 import { observeAuctions } from "../../real_ethereum/auctionObserver.mjs";
@@ -52,6 +53,8 @@ import { pickAuctionToFinalize, resolveFinalizeOutcome } from "./listFinalize";
 import { auctionBadges, filterHiddenAuctions, useAuctionAdminFlags } from "./auctionAdminFlags";
 import { chainNowMs, useChainClockSync } from "../../real_ethereum/chainClock";
 import { AuctionCountdown, LastUpdatedLabel } from "./AuctionLiveValues";
+import AuctionStatusChip, { AuctionExcerpt, getAuctionStatus } from "./AuctionStatusChip";
+import { splitAuctionText } from "../../utils/auctionText";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import StopIcon from "@mui/icons-material/Stop";
 import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
@@ -81,6 +84,7 @@ const AUCTIONS_API_URL = (process.env.REACT_APP_AUCTION_API_URL || "").replace(
 );
 
 const SORT_OPTIONS = [
+  { value: "open", label: "Open first" },
   { value: "normal", label: "Market order" },
   { value: "ending", label: "Ending soon" },
   { value: "highest", label: "Highest bid" },
@@ -380,6 +384,8 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
   adminTools = null,
 }) {
   const auctionOpen = !cancelled && Number(auction.endTime) > boundaryClock;
+  const { title: auctionTitle, description: auctionDetails } = splitAuctionText(auction.dataDescription);
+  const auctionStatus = getAuctionStatus({ cancelled, endTime: auction.endTime, now: boundaryClock, closed: auction.closed });
   const userWon = !cancelled && !auctionOpen && addressMatches(auction.highestBidder, currentUserAddress);
   const userParticipated = Boolean(
     auction?.addresses?.some((address) => addressMatches(address, currentUserAddress)),
@@ -466,7 +472,7 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
     >
       <TableCell sx={fontSx} align="center">
         <div>
-          {auction.isReadPlaceholder ? <LoadingAuctionLabel /> : auction.dataDescription}
+          {auction.isReadPlaceholder ? <LoadingAuctionLabel /> : <AuctionExcerpt title={auctionTitle} description={auctionDetails} />}
           {adminTools && !auction.isReadPlaceholder ? (
             <StatusLabel status={adminStatus} hidden={hidden} />
           ) : (
@@ -496,7 +502,8 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
         </span>
       </TableCell>
       <TableCell align="center" sx={{ color: statusFontColor }} style={{ fontWeight: "bold" }}>
-        <AuctionCountdown endTime={auction.endTime} />
+        {auction.isReadPlaceholder ? null : <AuctionStatusChip status={auctionStatus} />}
+        <AuctionCountdown endTime={auction.endTime} closed={Boolean(auction.closed) || cancelled} />
       </TableCell>
       <TableCell align="center" sx={fontSx}>
         {auction.isReadPlaceholder ? "" : formatBidAmount(auction.minimumContribution)}
@@ -536,13 +543,13 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
         </Tooltip>
         {adminCan ? (
           <span style={{ whiteSpace: "nowrap" }} data-testid="auction-admin-actions">
-            <AdminIconAction title={`Manage record: ${auction.dataDescription}`} onClick={stop(() => adminTools.openRecord(auction.address))}>
+            <AdminIconAction title={`Manage record: ${auctionTitle}`} onClick={stop(() => adminTools.openRecord(auction.address))}>
               <StorageOutlinedIcon fontSize="small" />
             </AdminIconAction>
             <AdminIconAction
-              title={`Cancel auction: ${auction.dataDescription}`}
+              title={`Cancel auction: ${auctionTitle}`}
               disabled={!adminTools.canWrite || !adminCan.cancel}
-              onClick={stop(() => adminTools.openCancel({ address: auction.address, description: auction.dataDescription }))}
+              onClick={stop(() => adminTools.openCancel({ address: auction.address, description: auctionTitle }))}
             >
               <DeleteOutlineIcon color={adminTools.canWrite && adminCan.cancel ? "error" : "disabled"} />
             </AdminIconAction>
@@ -1310,7 +1317,7 @@ function AuctionsListPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [networkSlow, setNetworkSlow] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortMode, setSortMode] = useState("normal");
+  const [sortMode, setSortMode] = useState("open");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [boundaryClock, setBoundaryClock] = useState(() => chainNowMs());
   const [lastUpdated, setLastUpdated] = useState(
@@ -1942,16 +1949,26 @@ function AuctionsListPage() {
       .map(({ auction }) => auction);
   }, [auctionSearchIndex, viewableAuctions, deferredSearchQuery]);
 
-  const sortClock = sortMode === "ending" ? boundaryClock : 0;
+  const cancelledSet = adminFlags.cancelled;
+  const sortClock = sortMode === "ending" || sortMode === "open" ? boundaryClock : 0;
   const sortedAuctions = useMemo(() => {
     if (sortMode === "normal") return searchedAuctions;
 
     const sorted = [...searchedAuctions];
+    // Same rule as the OPEN chip: still before its end time and not cancelled by an admin.
+    const isOpenForSort = (auction) =>
+      Number(auction.endTime) > sortClock && !cancelledSet.has(String(auction.address).toLowerCase());
 
     sorted.sort((a, b) => {
+      if (sortMode === "open") {
+        // Open auctions first; each group keeps the market order it already has (the sort is stable).
+        const aOpen = isOpenForSort(a);
+        const bOpen = isOpenForSort(b);
+        return aOpen === bOpen ? 0 : aOpen ? -1 : 1;
+      }
       if (sortMode === "ending") {
-        const aOpen = Number(a.endTime) > sortClock;
-        const bOpen = Number(b.endTime) > sortClock;
+        const aOpen = isOpenForSort(a);
+        const bOpen = isOpenForSort(b);
         if (aOpen !== bOpen) return aOpen ? -1 : 1;
         return Number(a.endTime) - Number(b.endTime);
       }
@@ -1968,7 +1985,7 @@ function AuctionsListPage() {
     });
 
     return sorted;
-  }, [searchedAuctions, sortMode, sortClock]);
+  }, [searchedAuctions, sortMode, sortClock, cancelledSet]);
 
   const viewIsFiltered = Boolean(deferredSearchQuery.trim());
   const loadedAuctionCount = auctionsList.length;
@@ -2003,6 +2020,7 @@ function AuctionsListPage() {
     <Layout>
       <div className={`${styles.page} ${intro ? styles.intro : ""}`}>
         <LotteryBanner address={currentUserAddress} canCheckChain={!loading} />
+        <HowItWorks />
         <div className={styles.createAuction}>
           <div className={styles.introduction}>
             <div className={styles.introductionText}>

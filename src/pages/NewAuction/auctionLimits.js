@@ -1,5 +1,6 @@
+import { AUCTION_TEXT_MAX_BYTES, auctionTextBytes, cleanTitle } from "../../utils/auctionText";
+
 // Input limits for the create-auction form (mirrors the marketplace release rules).
-export const DESCRIPTION_MAX_CHARS = 300;
 // One config constant for the confidential payload size. The on-chain cap is in BYTES (UTF-8),
 // so Hebrew and other non-Latin text counts 2+ bytes per character. Override with REACT_APP_PAYLOAD_MAX_BYTES.
 export const PAYLOAD_MAX_BYTES = Number(process.env.REACT_APP_PAYLOAD_MAX_BYTES) > 0
@@ -20,18 +21,19 @@ export const MIN_BID_MAX = 1000000000;
 export const DURATION_MIN = 1;
 export const DURATION_MAX = 30;
 export const DEFAULT_DURATION = "10";
-export const DESCRIPTION_WORDS_MESSAGE = "The data description must include words, not only numbers";
+export const DESCRIPTION_WORDS_MESSAGE = "The title must include words, not only numbers";
 
 const isWholeNumber = (value) => /^\d+$/.test(String(value ?? "").trim());
 
 // Returns { field: message } for every invalid field; empty when the form is valid.
 export const validateAuctionForm = (form) => {
   const errors = {};
-  const description = String(form.dataDescription ?? "").trim();
-  if (!description) errors.dataDescription = "Description of the data is required";
-  else if (description.length > DESCRIPTION_MAX_CHARS) {
-    errors.dataDescription = `The description can be at most ${DESCRIPTION_MAX_CHARS} characters`;
-  } else if (!/\p{L}/u.test(description)) errors.dataDescription = DESCRIPTION_WORDS_MESSAGE;
+  // Title + description are stored as one public field (title + newline + description), so the limit is on the joined bytes.
+  const title = cleanTitle(form.title);
+  if (!title) errors.title = "Title is required";
+  else if (auctionTextBytes(form.title, form.description) > AUCTION_TEXT_MAX_BYTES) {
+    errors.description = `Title and description together can be at most ${AUCTION_TEXT_MAX_BYTES} bytes (Hebrew and other non-Latin letters use 2 or more bytes each)`;
+  } else if (!/\p{L}/u.test(title)) errors.title = DESCRIPTION_WORDS_MESSAGE;
 
   const payload = String(form.dataForSell ?? "");
   if (!payload.trim()) errors.dataForSell = "Data for sale is required";

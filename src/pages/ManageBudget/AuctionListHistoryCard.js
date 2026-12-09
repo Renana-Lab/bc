@@ -6,6 +6,7 @@ import AdminCard, { adminHeadCellSx } from "./AdminCard";
 import { createChainLogReader } from "./adminAuditReader";
 import { readAuctionListState } from "./auctionListHistory";
 import { shortAddress } from "./reportUtils";
+import { splitAuctionText } from "../../utils/auctionText";
 
 export const AuctionListHistoryCard = ({ defaultOpen = false, readState = readAuctionListState, createReader = createChainLogReader }) => {
   const [time, setTime] = useState("");
@@ -69,7 +70,7 @@ export const AuctionListHistoryCard = ({ defaultOpen = false, readState = readAu
               <TableBody>
                 {result.rows.map((row) => (
                   <TableRow key={row.address}>
-                    <TableCell align="center">{row.description} <small title={row.address}>({shortAddress(row.address)})</small></TableCell>
+                    <TableCell align="center">{splitAuctionText(row.description).title} <small title={row.address}>({shortAddress(row.address)})</small></TableCell>
                     <TableCell align="center" sx={{ fontWeight: 700 }}>{row.highestBid}</TableCell>
                     <TableCell align="center">{new Date(row.endTimeSec * 1000).toLocaleString()}</TableCell>
                   </TableRow>

@@ -75,7 +75,8 @@ const validateConfig = (input, stored, { knownBotIds = null } = {}) => {
       if (old && usedSlots.has(old.slot)) throw fail("duplicate slot");
       const description = typeof item.description === "string" ? item.description : "";
       const payloadText = typeof item.payload === "string" && item.payload !== "" ? item.payload : old?.payload;
-      if (!description.trim() || bytes(description) > LIMITS.descriptionBytes) throw fail("description");
+      // The public text is "title\ndescription": the first line (the title) must not be empty.
+      if (!description.trim() || !description.split("\n")[0].trim() || bytes(description) > LIMITS.descriptionBytes) throw fail("description");
       if (typeof payloadText !== "string" || !payloadText.length || bytes(payloadText) > LIMITS.payloadBytes) throw fail("payload");
       if (!isInt(item.minimumBid, 1, LIMITS.minimumBid)) throw fail("minimumBid");
       if (!isInt(item.durationMinutes, 1, LIMITS.durationMinutes)) throw fail("durationMinutes");

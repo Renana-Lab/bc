@@ -2,11 +2,12 @@ import { memo } from "react";
 import { useSharedClock } from "../../performance/sharedClock";
 import { chainNowMs, getChainClockOffsetMs } from "../../real_ethereum/chainClock";
 
-export const formatTimeLeft = (endTime, now = chainNowMs()) => {
+// After the end it reads "Ended" until the auction is finalized, then "Closed" (matches the status chip).
+export const formatTimeLeft = (endTime, now = chainNowMs(), closed = false) => {
   if (!Number(endTime)) return "";
 
   const millisecondsLeft = Number(endTime) - now;
-  if (millisecondsLeft <= 0) return "Closed";
+  if (millisecondsLeft <= 0) return closed ? "Closed" : "Ended";
 
   const totalSeconds = Math.max(0, Math.floor(millisecondsLeft / 1000));
   const days = Math.floor(totalSeconds / 86400);
@@ -29,10 +30,10 @@ export const formatLastUpdated = (updatedAt, now = Date.now()) => {
   return `Updated ${Math.floor(secondsAgo / 60)}m ago`;
 };
 
-export const AuctionCountdown = memo(function AuctionCountdown({ endTime }) {
+export const AuctionCountdown = memo(function AuctionCountdown({ endTime, closed = false }) {
   const now = useSharedClock();
   // The shared clock ticks in device time; shift it onto chain time.
-  return formatTimeLeft(endTime, now + getChainClockOffsetMs());
+  return formatTimeLeft(endTime, now + getChainClockOffsetMs(), closed);
 });
 
 export const LastUpdatedLabel = memo(function LastUpdatedLabel({ updatedAt }) {

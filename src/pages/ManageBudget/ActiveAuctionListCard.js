@@ -10,6 +10,7 @@ import { getActiveAuctionSnapshot, subscribeActiveAuctionRegistry } from "../../
 import AdminCard, { adminHeadCellSx } from "./AdminCard";
 import AdminIconAction from "./AdminIconAction";
 import StatusLabel from "./AuctionStatusLabel";
+import { splitAuctionText } from "../../utils/auctionText";
 import { Countdown, useChainNowSec } from "./AdminCountdown";
 import { getAdminActionAvailability } from "./adminCardData";
 import { shortAddress } from "./reportUtils";
@@ -21,7 +22,7 @@ const ZERO = "0x0000000000000000000000000000000000000000";
 export const registryRows = (snapshot) =>
   [...(snapshot?.activeAuctions || []), ...(snapshot?.finalizableAuctions || [])].map((auction) => ({
     address: auction.address,
-    description: auction.description || "",
+    description: splitAuctionText(auction.description).title, // admin tables show the title only
     minimum: String(auction.minimumContribution ?? ""),
     highestBid: String(auction.highestBid ?? "0"),
     bidders: Number(auction.approversCount || 0),

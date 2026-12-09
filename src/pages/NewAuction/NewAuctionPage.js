@@ -1,4 +1,5 @@
 /* eslint-env es2020 */
+import { AUCTION_TEXT_MAX_BYTES, auctionTextBytes, joinAuctionText } from "../../utils/auctionText";
 import React, { useCallback, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import Layout from "../../components/Layout";
@@ -30,7 +31,6 @@ import picSrc from "./Illustration_Create.png";
 import { useAdminAccess } from "../ManageBudget/useAdminAccess";
 import {
   DEFAULT_DURATION,
-  DESCRIPTION_MAX_CHARS,
   DURATION_MAX,
   MIN_BID_MAX,
   PAYLOAD_MAX_BYTES,
@@ -74,7 +74,8 @@ const getTransactionErrorMessage = (err) => {
 
 function NewAuctionPage() {
   const [formData, setFormData] = useState({
-    dataDescription: "",
+    title: "",
+    description: "",
     dataForSell: "",
     minimumContribution: "",
     auctionDuration: DEFAULT_DURATION,
@@ -168,7 +169,7 @@ function NewAuctionPage() {
           .createCampaign(
             formData.minimumContribution,
             formData.dataForSell,
-            formData.dataDescription.trim(),
+            joinAuctionText(formData.title, formData.description),
             formData.auctionDuration
           )
           .send({ from: account });
@@ -292,19 +293,39 @@ function NewAuctionPage() {
           </Box>
           )}
           {renderTooltip(
-            "dataDescription",
-            "Description of the Data",
-            "Describe the information in words (e.g., my shoe size); a number alone is not allowed. This description will be visible to all buyers and cannot be changed after you create the auction.",
+            "title",
+            "Title",
+            "A short name for the data, in words (e.g., my shoe size). A number alone is not allowed. It will be visible to all buyers and cannot be changed after you create the auction.",
           )}
           <TextField
             sx={{ width: "85%" }}
-            name="dataDescription"
+            name="title"
             required
-            value={formData.dataDescription}
+            value={formData.title}
             onChange={handleChange}
-            error={Boolean(errors.dataDescription)}
-            helperText={errors.dataDescription || undefined}
-            inputProps={{ maxLength: DESCRIPTION_MAX_CHARS, "aria-label": "Description of the Data" }}
+            error={Boolean(errors.title)}
+            helperText={errors.title || undefined}
+            inputProps={{ "aria-label": "Title" }}
+          />
+
+          {renderTooltip(
+            "description",
+            "Description (optional)",
+            "More detail for buyers about what the data is. It will be visible to all buyers and cannot be changed after you create the auction.",
+          )}
+          <TextField
+            sx={{ width: "85%" }}
+            name="description"
+            multiline
+            minRows={2}
+            value={formData.description}
+            onChange={handleChange}
+            error={Boolean(errors.description)}
+            helperText={
+              errors.description ||
+              `${auctionTextBytes(formData.title, formData.description)} / ${AUCTION_TEXT_MAX_BYTES} bytes (title + description)`
+            }
+            inputProps={{ "aria-label": "Description" }}
           />
 
           {renderTooltip(

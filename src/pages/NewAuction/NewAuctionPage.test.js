@@ -41,7 +41,7 @@ const renderPage = () => render(
 const field = (name) => screen.getAllByLabelText(name).find((el) => el.tagName === "INPUT");
 const type = (name, value) => fireEvent.change(field(name), { target: { value } });
 const fillValid = () => {
-  type("Description of the Data", "my shoe size");
+  type("Title", "my shoe size");
   type("Data for sale", "42");
   type("Minimum Bid", "100");
 };
@@ -51,12 +51,14 @@ beforeEach(() => { mockIsAdmin = false; mockCreate.mockReset().mockImplementatio
 
 test("fields are in marketplace order, labelled, and duration defaults to 10", async () => {
   renderPage();
-  const order = ["Description of the Data", "Data for sale", "Minimum Bid", "Auction Duration (1–30 minutes)"];
+  const order = ["Title", "Data for sale", "Minimum Bid", "Auction Duration (1–30 minutes)"];
   const inputs = order.map((label) => field(label));
   for (let i = 1; i < inputs.length; i += 1) {
     expect(inputs[i - 1].compareDocumentPosition(inputs[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
   inputs.forEach((input) => expect(input.required).toBe(true));
+  expect(field("Title").compareDocumentPosition(screen.getByLabelText("Description")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByLabelText("Description").required).toBe(false);
   expect(field("Auction Duration (1–30 minutes)").value).toBe("10");
   expect(screen.getByRole("button", { name: "Create auction" }).textContent).toBe("CREATE AUCTION");
   expect(screen.getByRole("button", { name: "RETURN TO AUCTIONS MAIN SCREEN" })).toBeTruthy();
@@ -64,7 +66,8 @@ test("fields are in marketplace order, labelled, and duration defaults to 10", a
 });
 
 test.each([
-  ["Description of the Data", "Description of the Data"],
+  ["Title", "Title"],
+  ["Description (optional)", "Description (optional)"],
   ["Data For Sell", "Data For Sell"],
   ["Minimum Bid", "Minimum Bid"],
   ["Auction Duration (1–30 minutes)", "Auction Duration (1–30 minutes)"],
@@ -86,8 +89,8 @@ test("the minimum bid help mentions wei and no longer promises price changes", (
 });
 
 test.each([
-  ["a number-only description", "Description of the Data", "12345", "The data description must include words, not only numbers"],
-  ["a description over 300 chars", "Description of the Data", "a".repeat(301), /at most 300 characters/],
+  ["a number-only title", "Title", "12345", "The title must include words, not only numbers"],
+  ["an empty title", "Title", "   ", "Title is required"],
   ["a payload over the byte limit", "Data for sale", "x".repeat(PAYLOAD_MAX_BYTES + 1), new RegExp(`at most ${PAYLOAD_MAX_BYTES} bytes`)],
   ["1001 Hebrew letters (2002 bytes, under 2000 characters)", "Data for sale", "א".repeat(1001), new RegExp(`at most ${PAYLOAD_MAX_BYTES} bytes`)],
   ["a minimum of 0", "Minimum Bid", "0", /from 1 to 1,000,000,000/],
@@ -103,17 +106,35 @@ test.each([
   expect(mockCreate).not.toHaveBeenCalled();
 });
 
+test("title and description over 1200 bytes together are rejected, and the counter shows the joined size", async () => {
+  renderPage();
+  fillValid();
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "א".repeat(600) } });
+  expect(screen.getByText(/1213 \/ 1200 bytes/)).toBeTruthy();
+  await submit();
+  expect(screen.getByText(/at most 1200 bytes/)).toBeTruthy();
+  expect(mockCreate).not.toHaveBeenCalled();
+});
+
+test("title and description are sent as one field, title first", async () => {
+  renderPage();
+  fillValid();
+  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "EU men's size\nworn twice" } });
+  await submit();
+  expect(mockCreate).toHaveBeenCalledWith("100", "42", "my shoe size\nEU men's size\nworn twice", "10");
+});
+
 test("a Hebrew description with letters is accepted", async () => {
   renderPage();
   fillValid();
-  type("Description of the Data", "מידה של נעליים");
+  type("Title", "מידה של נעליים");
   await submit();
   expect(mockCreate).toHaveBeenCalledTimes(1);
 });
 
 test("the description is trimmed and the contract receives the same arguments in the same order", async () => {
   renderPage();
-  type("Description of the Data", "  my shoe size  ");
+  type("Title", "  my shoe size  ");
   type("Data for sale", "42");
   type("Minimum Bid", "100");
   type("Auction Duration (1–30 minutes)", "15");

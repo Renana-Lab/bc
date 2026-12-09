@@ -11,8 +11,9 @@ import { useIsAdminWallet } from "../../real_ethereum/wallets/useIsAdminWallet";
 import { writeSellerBotCache } from "../../botnet/sellerBotList";
 import AdminCard, { AdminRefreshButton, adminPrimaryButtonSx } from "./AdminCard";
 import { useFaucetSessionPassword } from "./faucetSessionPassword";
+import { AUCTION_TEXT_MAX_BYTES, auctionTextBytes, cleanTitle, joinAuctionText, splitAuctionText, toSingleLine } from "../../utils/auctionText";
 
-export const DESCRIPTION_MAX_BYTES = 1200;
+export const DESCRIPTION_MAX_BYTES = AUCTION_TEXT_MAX_BYTES;
 export const PAYLOAD_MAX_BYTES = 2000;
 
 // UTF-8 length without TextEncoder (older jsdom has none).
@@ -39,14 +40,25 @@ export const isLowBalance = (bot) => {
   return balance < BigInt(Math.round(Number(bot.minNativeBalance || 0) * 1e6)) * 10n ** 12n;
 };
 
-const emptyItem = () => ({ description: "", payload: "", minimumBid: 1, durationMinutes: 5, quantity: 1, created: 0, payloadBytes: 0 });
+const emptyItem = () => ({ title: "", details: "", payload: "", minimumBid: 1, durationMinutes: 5, quantity: 1, created: 0, payloadBytes: 0 });
 const mono = { fontFamily: "monospace", fontSize: 12, wordBreak: "break-all" };
 const numberField = (value, set, label, width = 120, extra = {}) => (
   <TextField size="small" label={label} value={value} onChange={(e) => set(e.target.value)} inputProps={{ "aria-label": label }} sx={{ width }} {...extra} />
 );
 
 // The editable copy: numbers as strings while typing.
-const toDraft = (config) => JSON.parse(JSON.stringify(config));
+// Each item's single stored description is edited as two fields (title, details) and joined again on save.
+const toDraft = (config) => {
+  const draft = JSON.parse(JSON.stringify(config));
+  for (const bot of draft.bots || []) {
+    bot.items = (bot.items || []).map((item) => {
+      const { title, description } = splitAuctionText(item.description);
+      return { ...item, title, details: description };
+    });
+  }
+  return draft;
+};
+const itemTextError = (item) => !cleanTitle(item.title) || auctionTextBytes(item.title, item.details) > DESCRIPTION_MAX_BYTES;
 const toNumber = (value) => (typeof value === "number" ? value : /^-?\d+(\.\d+)?$/.test(String(value).trim()) ? Number(value) : NaN);
 const toPayload = (draft) => ({
   enabled: draft.enabled === true,
@@ -58,7 +70,7 @@ const toPayload = (draft) => ({
   bots: draft.bots.map((bot) => ({
     id: bot.id, running: bot.running === true, maxConcurrentOpen: toNumber(bot.maxConcurrentOpen), spacingSeconds: toNumber(bot.spacingSeconds), minNativeBalance: toNumber(bot.minNativeBalance),
     items: bot.items.map((item) => ({
-      ...(item.slot ? { slot: item.slot } : {}), description: item.description, payload: item.payload || "", minimumBid: toNumber(item.minimumBid),
+      ...(item.slot ? { slot: item.slot } : {}), description: joinAuctionText(item.title, item.details), payload: item.payload || "", minimumBid: toNumber(item.minimumBid),
       durationMinutes: toNumber(item.durationMinutes), quantity: toNumber(item.quantity), ...(item.resetProgress ? { resetProgress: true } : {}),
     })),
   })),
@@ -187,6 +199,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
   const progressOf = (id, slot) => state?.config?.bots?.find((bot) => bot.id === id)?.items?.find((item) => item.slot === slot);
   const botView = (id) => state?.config?.bots?.find((bot) => bot.id === id) || {};
   const presence = state?.presence;
+  const textInvalid = Boolean(draft?.bots?.some((bot) => bot.items.some(itemTextError)));
   const canAct = (session.hasCredential || Boolean(password)) && !busy;
 
   return (
@@ -253,14 +266,17 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
                   </Box>
                   {bot.items.map((item, itemIndex) => {
                     const progress = item.slot ? progressOf(bot.id, item.slot) : null;
-                    const descBytes = utf8Length(item.description);
+                    const descBytes = auctionTextBytes(item.title, item.details);
                     const typedBytes = utf8Length(item.payload);
                     const storedBytes = item.payloadBytes || 0;
                     return (
                       <Box key={item.slot ?? `new-${itemIndex}`} sx={{ mt: 1.5, pl: 1.5, borderLeft: "3px solid #103090" }} data-testid={`item-${bot.id}-${itemIndex}`}>
-                        <TextField size="small" fullWidth multiline label="Public description" value={item.description} onChange={(e) => editBot(botIndex, (b) => { b.items[itemIndex].description = e.target.value; })}
-                          inputProps={{ "aria-label": `Description ${bot.id} ${itemIndex + 1}` }} error={descBytes > DESCRIPTION_MAX_BYTES}
-                          helperText={<span data-testid={`desc-bytes-${bot.id}-${itemIndex}`}>{descBytes} / {DESCRIPTION_MAX_BYTES} bytes</span>} />
+                        <TextField size="small" fullWidth label="Title" value={item.title} onChange={(e) => editBot(botIndex, (b) => { b.items[itemIndex].title = toSingleLine(e.target.value); })}
+                          inputProps={{ "aria-label": `Title ${bot.id} ${itemIndex + 1}` }} error={!cleanTitle(item.title) || descBytes > DESCRIPTION_MAX_BYTES}
+                          helperText={cleanTitle(item.title) ? undefined : "Required"} />
+                        <TextField size="small" fullWidth multiline label="Description (optional)" value={item.details} onChange={(e) => editBot(botIndex, (b) => { b.items[itemIndex].details = e.target.value; })}
+                          sx={{ mt: 1 }} inputProps={{ "aria-label": `Description ${bot.id} ${itemIndex + 1}` }} error={descBytes > DESCRIPTION_MAX_BYTES}
+                          helperText={<span data-testid={`desc-bytes-${bot.id}-${itemIndex}`}>{descBytes} / {DESCRIPTION_MAX_BYTES} bytes (title + description)</span>} />
                         <TextField size="small" fullWidth multiline label="Data for sale (write-only)" value={item.payload} onChange={(e) => editBot(botIndex, (b) => { b.items[itemIndex].payload = e.target.value; })}
                           placeholder={storedBytes ? `Stored: ${storedBytes} bytes. Leave empty to keep.` : "Required for a new item"} sx={{ mt: 1 }}
                           inputProps={{ "aria-label": `Payload ${bot.id} ${itemIndex + 1}` }} error={typedBytes > PAYLOAD_MAX_BYTES}
@@ -281,7 +297,7 @@ export const SellerBotsCardBody = ({ faucetUrl = process.env.REACT_APP_FAUCET_UR
               );
             })}
             <Box sx={{ display: "flex", gap: 1, mt: 2, alignItems: "center" }}>
-              <Button variant="contained" sx={adminPrimaryButtonSx} onClick={save} disabled={!canAct || !dirty}>Save</Button>
+              <Button variant="contained" sx={adminPrimaryButtonSx} onClick={save} disabled={!canAct || !dirty || textInvalid}>Save</Button>
               {dirty ? <Typography variant="caption" color="text.secondary">Unsaved changes</Typography> : null}
               {dirty ? <Button size="small" onClick={discard} disabled={busy}>Discard changes</Button> : null}
             </Box>

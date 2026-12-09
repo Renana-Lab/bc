@@ -178,6 +178,47 @@ describe("market parity rows and empty state", () => {
     expect(getComputedStyle(screen.getAllByRole("cell")[0]).color).toBe("rgba(218, 12, 12, 1)");
   });
 
+  test("each row has a status chip: OPEN while bidding is possible, ENDED until finalized, CLOSED after", () => {
+    const first = renderRow(open());
+    expect(screen.getByTestId("auction-status-chip").textContent).toBe("OPEN");
+    first.unmount();
+    const second = renderRow(ended(false));
+    expect(screen.getByTestId("auction-status-chip").textContent).toBe("ENDED");
+    second.unmount();
+    renderRow(ended(true));
+    expect(screen.getByTestId("auction-status-chip").textContent).toBe("CLOSED");
+  });
+
+  test("a cancelled auction shows CANCELLED even before its end time", () => {
+    const { AuctionTableRow } = jest.requireActual("./AuctionsListPage");
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <table><tbody><AuctionTableRow auction={{ ...baseAuction, ...open() }} currentUserAddress={ME} boundaryClock={Date.now()} onOpen={() => {}} cancelled /></tbody></table>
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("auction-status-chip").textContent).toBe("CANCELLED");
+  });
+
+  test("the card shows the title in bold and the description under it", () => {
+    renderRow({ ...open(), dataDescription: "Shoe size\nEU men's, worn twice" });
+    expect(screen.getByText("Shoe size").tagName).toBe("STRONG");
+    expect(screen.getByTestId("auction-excerpt").textContent).toBe("EU men's, worn twice");
+  });
+
+  test("an existing one-line auction is all title and has no excerpt", () => {
+    renderRow({ ...open(), dataDescription: "shoe size" });
+    expect(screen.getByText("shoe size").tagName).toBe("STRONG");
+    expect(screen.queryByTestId("auction-excerpt")).toBeNull();
+  });
+
+  test("the countdown says Ended until the auction is finalized, then Closed", () => {
+    const first = renderRow(ended(false));
+    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("ENDEDEnded");
+    first.unmount();
+    renderRow(ended(true));
+    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("CLOSEDClosed");
+  });
+
   test("the Closed label uses the market orange", () => {
     renderRow(ended(true));
     const cell = screen.getByText("Closed").closest("td");
@@ -256,4 +297,22 @@ describe("admin icons on a row", () => {
     expect(screen.getByRole("button", { name: "Close auction early" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Cancel auction: shoe size" })).toBeDisabled();
   });
+});
+
+test("the list starts with the how-it-works box and it stays dismissed", async () => {
+  const first = renderPage();
+  await flush();
+  expect(screen.getByTestId("how-it-works")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss how it works" }));
+  expect(screen.queryByTestId("how-it-works")).toBeNull();
+  first.unmount();
+  renderPage();
+  await flush();
+  expect(screen.queryByTestId("how-it-works")).toBeNull();
+});
+
+test("the default sort is Open first", async () => {
+  renderPage();
+  await flush();
+  expect(screen.getByRole("combobox").value).toBe("open");
 });

@@ -1,4 +1,5 @@
 /* eslint-env es2020 */
+import { flattenAuctionText } from "../../utils/auctionText";
 import { readOnlyCall, readOnlyExecute } from "../../real_ethereum/readOnly";
 import Campaign from "../../real_ethereum/build/Campaign.json";
 import { getTargetNetwork } from "../../real_ethereum/sapphireNetworks";
@@ -751,7 +752,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
     paymentRows.push({
       "Auction #": auction.index,
       "Auction Address": auction.address,
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       "Actor Role": "Seller",
       "Actor Address": auction.seller,
       "Payment Review": getSellerPaymentState(auction, ended),
@@ -790,7 +791,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       paymentRows.push({
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         "Actor Role": "Bidder",
         "Actor Address": status.bidderAddress,
         "Payment Review": getBidderPaymentState(auction, ended, status),
@@ -828,7 +829,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       addFlag("zeroBids", {
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Severity: "Info",
         Flag: "No bids recorded",
         Detail: "Auction has no bid transactions.",
@@ -839,7 +840,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       addFlag("singleBidder", {
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Severity: "Info",
         Flag: "Single bidder",
         Detail: "Only one unique bidder appears in the transaction history.",
@@ -850,7 +851,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       addFlag("paymentIssues", {
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Severity: auction.closedReadError ? "Medium" : "High",
         Flag: auction.closedReadError
           ? "Payment status read failed"
@@ -865,7 +866,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       addFlag("highestBidMismatch", {
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Severity: "Medium",
         Flag: "Highest bid not matched to a bid row",
         Detail:
@@ -877,7 +878,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       addFlag("bidderCountMismatch", {
         "Auction #": auction.index,
         "Auction Address": auction.address,
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Severity: "Low",
         Flag: "Bidder count mismatch",
         Detail: `Summary says ${auction.approversCount}; transaction history has ${uniqueBidders.size} unique bidders.`,
@@ -890,7 +891,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
         addFlag("statusReadErrors", {
           "Auction #": auction.index,
           "Auction Address": auction.address,
-          Description: auction.dataDescription,
+          Description: flattenAuctionText(auction.dataDescription),
           Severity: "Medium",
           Flag: "Bidder status read failed",
           Detail: `${status.bidderAddress}: ${status.readError}`,
@@ -970,7 +971,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       Rank: index + 1,
       "Auction #": auction.index,
       "Auction Address": auction.address,
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       Metric: "Highest Bid (wei)",
       Value: auction.highestBid,
       "Supporting Count": transactions.length,
@@ -984,7 +985,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       Rank: index + 1,
       "Auction #": auction.index,
       "Auction Address": auction.address,
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       Metric: "Bid Rows",
       Value: transactions.length,
       "Supporting Count": new Set(transactions.map((tx) => tx.bidderKey)).size,
@@ -1005,7 +1006,7 @@ const buildReportAnalysis = (reports, errors, options = {}) => {
       Rank: index + 1,
       "Auction #": auction.index,
       "Auction Address": auction.address,
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       Metric: "Bid Rows",
       Value: 0,
       "Supporting Count": 0,
@@ -1628,7 +1629,7 @@ const buildCoreReportTables = (reports, errors, generatedAt, options = {}) => {
     "Auction #": auction.index,
     "Auction Address": auction.address,
     "Etherscan URL": explorerAddressUrl(auction.address),
-    Description: auction.dataDescription,
+    Description: flattenAuctionText(auction.dataDescription),
     "Data For Sale": "[confidential]",
     "Seller Address": auction.seller,
     "Minimum Bid (wei)": auction.minimumContribution,
@@ -1654,7 +1655,7 @@ const buildCoreReportTables = (reports, errors, generatedAt, options = {}) => {
       "Auction #": auction.index,
       "Auction Address": auction.address,
       "Auction Etherscan URL": explorerAddressUrl(auction.address),
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       "Data For Sale": "[confidential]",
       "Seller Address": auction.seller,
       "Seller Etherscan URL": explorerAddressUrl(auction.seller),
@@ -1727,7 +1728,7 @@ const buildCoreReportTables = (reports, errors, generatedAt, options = {}) => {
       "Auction #": auction.index,
       "Auction Address": auction.address,
       "Auction Etherscan URL": explorerAddressUrl(auction.address),
-      Description: auction.dataDescription,
+      Description: flattenAuctionText(auction.dataDescription),
       Actor: "",
       "Actor Etherscan URL": "",
       "Amount (wei)": "",
@@ -1746,7 +1747,7 @@ const buildCoreReportTables = (reports, errors, generatedAt, options = {}) => {
         "Auction #": auction.index,
         "Auction Address": auction.address,
         "Auction Etherscan URL": explorerAddressUrl(auction.address),
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Actor: tx.bidder,
         "Actor Etherscan URL": explorerAddressUrl(tx.bidder),
         "Transaction Hash": transactionEvidence(auction.address, tx).transactionHash,
@@ -1768,7 +1769,7 @@ const buildCoreReportTables = (reports, errors, generatedAt, options = {}) => {
         "Auction #": auction.index,
         "Auction Address": auction.address,
         "Auction Etherscan URL": explorerAddressUrl(auction.address),
-        Description: auction.dataDescription,
+        Description: flattenAuctionText(auction.dataDescription),
         Actor: "No bidder",
         "Actor Etherscan URL": "",
         "Amount (wei)": 0,

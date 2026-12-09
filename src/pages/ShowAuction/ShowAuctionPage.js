@@ -65,6 +65,8 @@ import { notifyBudgetChanged } from "../../real_ethereum/budget";
 import { getBotBidderNames } from "../../telemetry/botPresence";
 import { markAuctionClosed } from "../../real_ethereum/activeAuctionRegistry";
 import { useAdminAccess } from "../ManageBudget/useAdminAccess";
+import { auctionPageReducer, retryWithBackoff } from "./fetchRetry";
+import { splitAuctionText } from "../../utils/auctionText";
 import {
   getEthereumAccounts,
   waitForEthereumProvider,
@@ -206,6 +208,7 @@ const initialState = {
   userBid: 0,
   loading: true,
   error: null,
+  warning: null,
 };
 
 function transactionsToCSV(transactions) {
@@ -256,30 +259,14 @@ function downloadCSV(transactions, filename = "transactions.csv") {
   URL.revokeObjectURL(url);
 }
 
-const reducer = (state, action) => {
-  switch (action.type) {
-    case "SET_AUCTION_DATA":
-      return { ...state, ...action.payload, loading: false };
-    case "SET_LOADING":
-      return { ...state, loading: true };
-    case "SET_ERROR":
-      return { ...state, error: action.payload, loading: false };
-    case "TOGGLE_DIALOG":
-      return { ...state, dialogOpen: !state.dialogOpen };
-    case "TOGGLE_BIDDING_DIALOG":
-      return { ...state, displayBiddingDialog: !state.displayBiddingDialog };
-    default:
-      return state;
-  }
-};
-
 function AuctionPageContent() {
   // Admin = wallet on the public allowlist that signed the Admin Zone gate this session (UI only).
   const { isAdmin: isAdminViewer } = useAdminAccess();
   const [exportingCsv, setExportingCsv] = useState(false);
   const [finalizingPayment, setFinalizingPayment] = useState(false);
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [state, dispatch] = useReducer(auctionPageReducer, initialState);
   const fetchInFlightRef = useRef(false);
+  const hasLoadedRef = useRef(false);
   const refetchRequestedRef = useRef(false);
   const finalizeRecordsRef = useRef(new Map());
   const runFinalizeRef = useRef(null);
@@ -362,7 +349,12 @@ function AuctionPageContent() {
 
     fetchInFlightRef.current = true;
 
-    try {
+    // One read of everything the page shows. It throws on any chain error; the caller retries.
+    const readOnce = async () => {
+      if (!/^0x[0-9a-fA-F]*$/.test(String(address))) {
+        // A link that is not an address at all can never load: fail at once instead of after the retries.
+        throw Object.assign(new Error("Invalid auction address"), { permanent: true });
+      }
       const provider = await waitForEthereumProvider();
       if (!provider) {
         navigate("/");
@@ -585,11 +577,22 @@ function AuctionPageContent() {
         };
         loadBudget(); // הפעלה בפועל
       }
+      hasLoadedRef.current = true;
       return Boolean(closed);
+    };
+
+    try {
+      return await retryWithBackoff(readOnce, { shouldStop: () => unmountedRef.current });
     } catch (err) {
       console.error(err);
-      dispatch({ type: "SET_ERROR", payload: "Error fetching auction data" });
-      toast.error("Error fetching auction data");
+      if (unmountedRef.current) return; // the user already left: no error state or toast for a page that is gone
+      if (hasLoadedRef.current) {
+        // The page already shows data: keep it and warn quietly; the next successful refresh clears the warning.
+        dispatch({ type: "SET_WARNING", payload: "Connection issue, retrying..." });
+      } else {
+        dispatch({ type: "SET_ERROR", payload: "Error fetching auction data" });
+        toast.error("Error fetching auction data");
+      }
     } finally {
       fetchInFlightRef.current = false;
       if (refetchRequestedRef.current) {
@@ -860,13 +863,13 @@ function AuctionPageContent() {
       interval = setInterval(() => {
         if (!document.hidden) fetchAuctionData();
       }, ACTIVE_AUCTION_POLL_INTERVAL_MS);
-    } else if (!state.closed) {
+    } else if (!state.closed || state.warning) {
       interval = setInterval(() => {
         if (!document.hidden) fetchAuctionData();
       }, ENDED_AUCTION_POLL_INTERVAL_MS);
     }
     return () => interval && clearInterval(interval);
-  }, [fetchAuctionData, isAuctionActive, state.closed]);
+  }, [fetchAuctionData, isAuctionActive, state.closed, state.warning]);
 
   useEffect(() => {
     let bidEvent;
@@ -915,14 +918,18 @@ function AuctionPageContent() {
           ? "You won"
           : ""
       : "";
+  const auctionText = useMemo(() => splitAuctionText(state.dataDescription), [state.dataDescription]);
   const returnToList = () => navigate("/auctions-list", { state: { remainingBudget } });
+  const tryAgain = () => {
+    dispatch({ type: "SET_LOADING" });
+    fetchAuctionData();
+  };
 
   const renderAuctionInfo = () => (
     <div className={showPageStyles.infoColumn}>
       <div className={showPageStyles.campaignInfo}>
         <h2 className={showPageStyles.detailsTitle}>Auction Details</h2>
         <hr />
-        <InfoItem label="Data description" value={state.dataDescription} />
         <InfoItem label={participantText("sellerLabel")} value={showAddress(state.manager)} />
         <InfoItem
           label="Time left"
@@ -1075,6 +1082,13 @@ function AuctionPageContent() {
           {lotteryCard}
           <Button
             variant="contained"
+            style={{ ...buttonStyle, ...actionButtonSize }}
+            onClick={tryAgain}
+          >
+            Try again
+          </Button>
+          <Button
+            variant="contained"
             startIcon={<ReturnIcon />}
             style={{ ...buttonStyle, ...actionButtonSize }}
             onClick={returnToList}
@@ -1090,7 +1104,13 @@ function AuctionPageContent() {
 
   return (
     <Layout>
-      <h1 className={showPageStyles.heading}>{state.dataDescription}</h1>
+      {state.warning ? (
+        <p role="status" data-testid="connection-warning" className={showPageStyles.connectionWarning}>{state.warning}</p>
+      ) : null}
+      <h1 className={showPageStyles.heading}>{auctionText.title}</h1>
+      {auctionText.description ? (
+        <p className={showPageStyles.description} data-testid="auction-description">{auctionText.description}</p>
+      ) : null}
       <p className={showPageStyles.subtitle}>Auction # {showAddress(address)}</p>
       <div className={showPageStyles.page}>
         {renderAuctionInfo()}
@@ -1186,7 +1206,10 @@ function AuctionPageContent() {
             >
               <DialogTitle id="acquired-data-title">Data acquired</DialogTitle>
               <DialogContent>
-                <InfoItem label="Data Description" value={state.dataDescription} />
+                <InfoItem label="Title" value={auctionText.title} />
+                {auctionText.description ? (
+                  <InfoItem label="Description" value={<span style={{ whiteSpace: "pre-line" }}>{auctionText.description}</span>} />
+                ) : null}
                 {winnerData.status === "error" && !state.dataForSell ? (
                   <div role="alert">
                     <Typography color="error">{winnerData.error}</Typography>
