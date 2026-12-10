@@ -1,4 +1,7 @@
 import React from "react";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import styles from "./auctions.module.scss";
 
 // What a participant needs to know at a glance: can I still bid?
@@ -33,15 +36,26 @@ export default function AuctionStatusChip({ status }) {
   );
 }
 
-// Card text: bold title, then the description clamped to two lines (full text is on the auction page).
+// The whole row is clickable. React bubbles events from the portalled tooltip too, so both stop here.
+const stopRowClick = (event) => event.stopPropagation();
+
+// Card text: bold title, plus an info icon that reveals the description (also shown on the auction page).
 export function AuctionExcerpt({ title, description }) {
   return (
     <span className={styles.excerpt}>
       <strong className={styles.excerptTitle}>{title}</strong>
       {description ? (
-        <span className={styles.excerptBody} data-testid="auction-excerpt" title={description}>
-          {description}
-        </span>
+        <Tooltip
+          describeChild
+          enterTouchDelay={0}
+          leaveTouchDelay={4000}
+          title={<span className={styles.excerptTooltip}>{description}</span>}
+          slotProps={{ popper: { onClick: stopRowClick } }}
+        >
+          <IconButton size="small" color="inherit" aria-label="About this item" onClick={stopRowClick}>
+            <InfoOutlinedIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
       ) : null}
     </span>
   );

@@ -958,26 +958,23 @@
 }
 
 .excerpt {
-  display: block;
+  display: flex; // keeps the info icon beside the title in narrow cells
+  align-items: center;
+  justify-content: center;
   max-width: 28rem;
   margin: 0 auto;
 }
 
 .excerptTitle {
-  display: block;
   overflow-wrap: anywhere;
 }
 
-.excerptBody {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  margin-top: 2px;
+.excerptTooltip {
+  display: block;
+  max-height: 50vh;
+  overflow-y: auto;
   font-size: 0.85rem;
-  font-weight: 400;
-  opacity: 0.8;
+  line-height: 1.4;
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
