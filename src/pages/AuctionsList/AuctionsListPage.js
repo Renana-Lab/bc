@@ -397,7 +397,7 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
     : userParticipated && auctionOpen && !userIsManager
       ? "#da0c0cff"
       : "#0D0D4E";
-  // Open and not led/outbid: market orange countdown. Closed: the same market orange for the "Closed" label.
+  // Open and not led/outbid: market orange countdown. Over: the status cell stays market orange.
   const statusFontColor = !auctionOpen
     ? "#ef6c00"
     : userFontColor === "#0D0D4E"
@@ -503,7 +503,7 @@ export const AuctionTableRow = React.memo(function AuctionTableRow({
       </TableCell>
       <TableCell align="center" sx={{ color: statusFontColor }} style={{ fontWeight: "bold" }}>
         {auction.isReadPlaceholder ? null : <AuctionStatusChip status={auctionStatus} />}
-        <AuctionCountdown endTime={auction.endTime} closed={Boolean(auction.closed) || cancelled} />
+        {auctionStatus === "open" && !auction.closed ? <AuctionCountdown endTime={auction.endTime} /> : null}
       </TableCell>
       <TableCell align="center" sx={fontSx}>
         {auction.isReadPlaceholder ? "" : formatBidAmount(auction.minimumContribution)}
@@ -1307,7 +1307,7 @@ const readUserStatusesForAuctions = async (
 };
 
 function AuctionsListPage() {
-  useChainClockSync();
+  const chainClockTick = useChainClockSync();
   const navigate = useNavigate();
   const { state: navState } = useLocation();
   const [auctionsList, setAuctionsList] = useState([]);
@@ -1616,7 +1616,8 @@ function AuctionsListPage() {
     const currentTime = chainNowMs();
     const nextBoundary = auctionsList.reduce((nearest, auction) => {
       const endTime = Number(auction.endTime);
-      if (auction.isReadPlaceholder || endTime <= currentTime) return nearest;
+      // Compare with boundaryClock: a chain clock jump can pass an end time the rows have not seen yet.
+      if (auction.isReadPlaceholder || endTime <= boundaryClock) return nearest;
       return nearest === null || endTime < nearest ? endTime : nearest;
     }, null);
 
@@ -1626,7 +1627,7 @@ function AuctionsListPage() {
       Math.max(25, nextBoundary - currentTime + 25),
     );
     return () => window.clearTimeout(timer);
-  }, [auctionsList, boundaryClock]);
+  }, [auctionsList, boundaryClock, chainClockTick]);
 
   const [finalizeTick, setFinalizeTick] = useState(0);
   useEffect(() => {

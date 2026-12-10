@@ -2,11 +2,12 @@ import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AuctionsListPage from "./AuctionsListPage";
-import { readOnlyCall, readOnlyBatchCall } from "../../real_ethereum/readOnly";
+import { readOnlyCall, readOnlyBatchCall, readOnlyExecute } from "../../real_ethereum/readOnly";
+import { __resetChainClockForTests } from "../../real_ethereum/chainClock";
 import { setMarketFactoryAddress } from "../../real_ethereum/marketConfig";
 
 jest.mock("../../components/Layout", () => ({ __esModule: true, default: ({ children }) => <div>{children}</div> }));
-jest.mock("../../real_ethereum/readOnly", () => ({ readOnlyCall: jest.fn(), readOnlyBatchCall: jest.fn() }));
+jest.mock("../../real_ethereum/readOnly", () => ({ readOnlyCall: jest.fn(), readOnlyBatchCall: jest.fn(), readOnlyExecute: jest.fn() }));
 jest.mock("../../real_ethereum/socketFactory", () => ({
   campaignSocket: jest.fn(() => { throw new Error("no sockets"); }),
   factorySocket: jest.fn(() => { throw new Error("no sockets"); }),
@@ -211,18 +212,33 @@ describe("market parity rows and empty state", () => {
     expect(screen.queryByTestId("auction-excerpt")).toBeNull();
   });
 
-  test("the countdown says Ended until the auction is finalized, then Closed", () => {
-    const first = renderRow(ended(false));
-    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("ENDEDEnded");
-    first.unmount();
-    renderRow(ended(true));
-    expect(screen.getByTestId("auction-status-chip").closest("td").textContent).toBe("CLOSEDClosed");
+  const statusCell = () => screen.getByTestId("auction-status-chip").closest("td");
+
+  test("an open auction shows the chip and the countdown", () => {
+    renderRow(open());
+    expect(statusCell().textContent).toMatch(/^OPEN00:(10|09):\d\d$/);
   });
 
-  test("the Closed label uses the market orange", () => {
-    renderRow(ended(true));
-    const cell = screen.getByText("Closed").closest("td");
-    expect(getComputedStyle(cell).color).toBe("rgb(239, 108, 0)");
+  test.each([
+    ["ENDED", () => ended(false), false],
+    ["CLOSED", () => ended(true), false],
+    ["CANCELLED", open, true],
+    ["CANCELLED", () => ended(true), true],
+  ])("a %s auction shows only the chip", (label, overrides, cancelled) => {
+    const { AuctionTableRow } = jest.requireActual("./AuctionsListPage");
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <table><tbody>
+          <AuctionTableRow auction={{ ...baseAuction, ...overrides() }} currentUserAddress={ME} boundaryClock={Date.now()} onOpen={() => {}} cancelled={cancelled} />
+        </tbody></table>
+      </MemoryRouter>,
+    );
+    expect(statusCell().textContent).toBe(label);
+  });
+
+  test("a finalized auction has no countdown even if its end time is still ahead", () => {
+    renderRow({ ...open(), closed: true });
+    expect(statusCell().textContent).toBe("OPEN");
   });
 
   test("zero auctions: 'No auctions found.' after loading, replaced by the search message when filtering", async () => {
@@ -315,4 +331,49 @@ test("the default sort is Open first", async () => {
   renderPage();
   await flush();
   expect(screen.getByRole("combobox").value).toBe("open");
+});
+
+describe("the countdown disappears live", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    __resetChainClockForTests();
+  });
+  afterEach(() => {
+    __resetChainClockForTests();
+    jest.useRealTimers();
+  });
+
+  // A full cached page (20 rows) ending together; the chain reads stay pending so nothing replaces it.
+  const renderCachedAuctions = async (msLeft) => {
+    readOnlyCall.mockImplementation(() => new Promise(() => {}));
+    const endTime = Date.now() + msLeft;
+    const data = Array.from({ length: 20 }, (_, i) => ({
+      address: `0xabc${i}`, dataDescription: "shoe size", endTime, minimumContribution: "10",
+      highestBid: "0", approversCount: 0, highestBidder: "0x0", manager: "0x2", closed: false,
+    }));
+    window.localStorage.setItem(
+      `data-market:auctions:v5:${FACTORY_A}`,
+      JSON.stringify({ data, total: 20, visibleCount: 20, updatedAt: Date.now() }),
+    );
+    renderPage();
+    await flush();
+  };
+  const statusCell = () => screen.getAllByTestId("auction-status-chip")[0].closest("td").textContent;
+
+  test("when the timer hits zero, without a refresh", async () => {
+    await renderCachedAuctions(5000);
+    expect(statusCell()).toMatch(/^OPEN00:00:\d\d$/);
+    act(() => jest.advanceTimersByTime(6000));
+    expect(statusCell()).toBe("ENDED");
+  });
+
+  test("when a chain clock sync jumps past the end time", async () => {
+    await renderCachedAuctions(600000);
+    expect(statusCell()).toMatch(/^OPEN/);
+    readOnlyExecute.mockResolvedValue({ timestamp: Math.floor(Date.now() / 1000) + 3600 });
+    fireEvent.focus(window);
+    await flush();
+    act(() => jest.advanceTimersByTime(1000));
+    expect(statusCell()).toBe("ENDED");
+  });
 });
