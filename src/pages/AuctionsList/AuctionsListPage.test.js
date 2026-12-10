@@ -200,16 +200,37 @@ describe("market parity rows and empty state", () => {
     expect(screen.getByTestId("auction-status-chip").textContent).toBe("CANCELLED");
   });
 
-  test("the card shows the title in bold and the description under it", () => {
+  test("the card shows the title and an info icon whose tooltip has the description", async () => {
     renderRow({ ...open(), dataDescription: "Shoe size\nEU men's, worn twice" });
     expect(screen.getByText("Shoe size").tagName).toBe("STRONG");
-    expect(screen.getByTestId("auction-excerpt").textContent).toBe("EU men's, worn twice");
+    expect(screen.queryByText("EU men's, worn twice")).toBeNull();
+    fireEvent.mouseOver(screen.getByRole("button", { name: "About this item" }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("EU men's, worn twice");
   });
 
-  test("an existing one-line auction is all title and has no excerpt", () => {
+  test("an existing one-line auction is all title and has no info icon", () => {
     renderRow({ ...open(), dataDescription: "shoe size" });
     expect(screen.getByText("shoe size").tagName).toBe("STRONG");
-    expect(screen.queryByTestId("auction-excerpt")).toBeNull();
+    expect(screen.queryByRole("button", { name: "About this item" })).toBeNull();
+  });
+
+  test("clicking the info icon or its tooltip does not open the auction", async () => {
+    const { AuctionTableRow } = jest.requireActual("./AuctionsListPage");
+    const onOpen = jest.fn();
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <table><tbody>
+          <AuctionTableRow auction={{ ...baseAuction, ...open(), dataDescription: "Shoe size\nworn twice" }} currentUserAddress={ME} boundaryClock={Date.now()} onOpen={onOpen} />
+        </tbody></table>
+      </MemoryRouter>,
+    );
+    const icon = screen.getByRole("button", { name: "About this item" });
+    fireEvent.mouseOver(icon);
+    fireEvent.click(icon);
+    fireEvent.click(await screen.findByText("worn twice"));
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Shoe size"));
+    expect(onOpen).toHaveBeenCalledWith("0xabc");
   });
 
   const statusCell = () => screen.getByTestId("auction-status-chip").closest("td");

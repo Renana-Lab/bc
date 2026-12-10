@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import AuctionStatusChip, { AuctionExcerpt, getAuctionStatus } from "./AuctionStatusChip";
 
 describe("getAuctionStatus", () => {
@@ -35,13 +35,45 @@ test.each([
 });
 
 describe("AuctionExcerpt", () => {
-  test("bold title, then the description", () => {
-    render(<AuctionExcerpt title="Shoe size" description={"EU men's\nworn twice"} />);
+  const description = "EU men's\nworn twice";
+  const icon = () => screen.getByRole("button", { name: "About this item" });
+
+  test("bold title and an info icon; the description is not on the card", () => {
+    render(<AuctionExcerpt title="Shoe size" description={description} />);
     expect(screen.getByText("Shoe size").tagName).toBe("STRONG");
-    expect(screen.getByTestId("auction-excerpt").textContent).toBe("EU men's\nworn twice");
+    expect(icon()).toBeTruthy();
+    expect(screen.queryByText(/worn twice/)).toBeNull();
   });
-  test("no description, no excerpt line", () => {
+
+  test("no description, no icon", () => {
     render(<AuctionExcerpt title="Shoe size" description="" />);
-    expect(screen.queryByTestId("auction-excerpt")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  test("hover shows the full description and keeps the icon's name", async () => {
+    render(<AuctionExcerpt title="Shoe size" description={description} />);
+    fireEvent.mouseOver(icon());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(description);
+    expect(icon()).toBeTruthy();
+  });
+
+  test("a tap shows the description and it stays for about four seconds", () => {
+    jest.useFakeTimers();
+    try {
+      render(<AuctionExcerpt title="Shoe size" description={description} />);
+      fireEvent.touchStart(icon());
+      act(() => jest.advanceTimersByTime(0));
+      fireEvent.touchEnd(icon());
+      act(() => jest.advanceTimersByTime(3500));
+      expect(screen.getByRole("tooltip").textContent).toBe(description);
+      act(() => jest.advanceTimersByTime(2000));
+      act(() => jest.advanceTimersByTime(1000)); // fade-out
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    } finally { jest.useRealTimers(); }
+  });
+
+  test("the icon is keyboard focusable", () => {
+    render(<AuctionExcerpt title="Shoe size" description={description} />);
+    expect(icon().tabIndex).toBe(0);
   });
 });
