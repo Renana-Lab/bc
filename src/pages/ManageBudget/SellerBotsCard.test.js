@@ -197,6 +197,8 @@ describe("editing", () => {
     await loadWithPassword();
     deps.fetchSellerBots.mockResolvedValue(serverState({ version: 4 })); // e.g. the job paused a bot meanwhile
     fireEvent.change(screen.getByLabelText("Quantity"), { target: { value: "9" } });
+    fireEvent.change(screen.getByLabelText("Title bot-1 1"), { target: { value: "New title" } });
+    fireEvent.change(screen.getByLabelText("Description bot-1 1"), { target: { value: "New details" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect((await screen.findByTestId("seller-message")).textContent).toMatch(/changed elsewhere/);
     expect(screen.getByTestId("seller-conflict")).toBeTruthy();
@@ -207,6 +209,8 @@ describe("editing", () => {
     await waitFor(() => expect(deps.saveSellerBots).toHaveBeenCalledTimes(2));
     expect(deps.saveSellerBots.mock.calls[1][0].version).toBe(4);
     expect(deps.saveSellerBots.mock.calls[1][0].config.bots[0].items[0].quantity).toBe(9);
+    // Overwrite keeps text edits too (it used to put the stored title and description back).
+    expect(deps.saveSellerBots.mock.calls[1][0].config.bots[0].items[0].description).toBe("New title\nNew details");
   });
 
   test("409 overwrite keeps a pause made by the job meanwhile (the bot stays off, the edit is kept)", async () => {
