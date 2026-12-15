@@ -106,3 +106,15 @@ test('no seller bots configured: routes report not deployed', async t => {
   assert.throws(() => s.sellerBotsState(admin.id), err => err.status === 404);
   assert.equal(s.runSellerBots(true), null);
 });
+
+test('a soft-deleted seller-bot auction no longer counts as open', async t => {
+  const { s, admin, advance } = await fixture(t);
+  s.saveSellerBots({ version: 0, ...configFor([{ id: 'bot-1', running: true, maxConcurrentOpen: 1, spacingSeconds: 30, items: [item({ durationMinutes: 30 })] }]) }, admin.id);
+  assert.equal(s.runSellerBots(true).created, 1);
+  advance(31_000);
+  assert.equal(s.runSellerBots(true).created, 0, 'max open');
+  s.deleteAuction(sellerAuctions(s)[0].id, 'test', admin.id);
+  assert.equal(s.sellerBotsState(admin.id).config.bots[0].openAuctions, 0);
+  assert.equal(s.runSellerBots(true).created, 1);
+  assert.equal(s.sellerBotsState(admin.id).config.bots[0].items[0].created, 2);
+});
