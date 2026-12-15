@@ -76,6 +76,7 @@ import auctionStyles from '../pages/AuctionsList/auctions.module.scss';
 import showStyles from '../pages/ShowAuction/show.module.scss';
 import newStyles from '../pages/NewAuction/new.module.scss';
 import AuctionDatabaseDialog from './AuctionDatabaseDialog';
+import MarketSellerBotsCard from './MarketSellerBotsCard';
 import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import CloudQueueOutlinedIcon from '@mui/icons-material/CloudQueueOutlined';
@@ -2063,6 +2064,9 @@ function AdminView({ auctions, act, revision, notify }) {
             </details>
           </section>
         </AdminCard>
+
+        <div id="admin-seller-bots" />
+        <MarketSellerBotsCard AdminCard={AdminCard} />
 
         <AdminCard title="Batch Auction Studio">
           <BatchAuctionStudio act={act} notify={notify} />

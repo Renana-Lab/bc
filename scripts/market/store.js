@@ -14,6 +14,7 @@ const {
 } = require('node:util');
 const fs = require('node:fs');
 const path = require('node:path');
+const { installSellerBots } = require('./sellerBots');
 const derive = promisify(scrypt);
 const LIMIT = 1_000_000_000;
 class MarketError extends Error {
@@ -58,7 +59,7 @@ async function verifyPassword(password, hash) {
   return timingSafeEqual(actual, Buffer.from(expected, 'hex'));
 }
 class MarketStore {
-  constructor(filename = ':memory:', clock = Date.now, random = randomInt) {
+  constructor(filename = ':memory:', clock = Date.now, random = randomInt, options = {}) {
     this.now = clock;
     this.random = random;
     this.filename = filename === ':memory:' ? filename : path.resolve(filename);
@@ -106,6 +107,8 @@ class MarketStore {
     this.db.exec('UPDATE auctions SET original_minimum=minimum WHERE original_minimum IS NULL');
     const legacyMarketName = ['Data', 'Market'].join(' ');
     this.run('UPDATE settings SET name=? WHERE id=1 AND name=?', 'Data Marketplace', legacyMarketName);
+    const sellerBots = options.sellerBots ?? (process.env.MARKET_SELLER_BOTS === undefined ? 3 : Number(process.env.MARKET_SELLER_BOTS));
+    this.initSellerBots(sellerBots);
   }
   one(sql, ...args) {
     return this.db.prepare(sql).get(...args);
@@ -560,7 +563,8 @@ class MarketStore {
     }
     const bots = this.all(`SELECT b.* FROM bots b JOIN users u ON u.id=b.user_id WHERE ${conditions} ORDER BY b.next_at,b.user_id`, ...params);
     if (!bots.length) return null;
-    const active = this.active(),
+    const excludedSellers = this.buyerBotExcludedSellers();
+    const active = this.active().filter(a => !excludedSellers.has(a.seller_id)),
       assigned = new Set(),
       decisions = [];
     // Find the eligible minimum before reservations; never spill into dearer prices.
@@ -626,6 +630,7 @@ class MarketStore {
       this.snapshot('auction-ended');
     });
     if (this.settings().auto_finalize) for (const a of this.all('SELECT id FROM auctions WHERE end_at<=? AND finalized_at IS NULL', this.now())) this.finalize(a.id, 'system');
+    this.runSellerBots();
     this.runBots();
     this.run('DELETE FROM sessions WHERE expires_at<=?', this.now());
     const last = this.one('SELECT created_at FROM activity ORDER BY id DESC LIMIT 1');
@@ -764,6 +769,7 @@ class MarketStore {
     this.db.close();
   }
 }
+installSellerBots(MarketStore, { MarketError, check });
 module.exports = {
   MarketStore,
   MarketError,
