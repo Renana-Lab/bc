@@ -72,6 +72,17 @@ a server-verified admin role. There is no frontend admin passcode.
   and observatory. Each bot places at most one bid per round using a fixed ten-point
   outbid step. A shared active-only snapshot prevents duplicate assignments in the
   same round. All execution stays inside the marketplace service.
+- Seller bots (Admin Zone > Seller bots): the same configuration, rules and card as the
+  Sapphire seller bots, running inside the marketplace service. Each bot (`bot-1` ..
+  `bot-N`, `MARKET_SELLER_BOTS`, default 3, 0 hides them, maximum 10) sells from its own
+  `seller-bot-N@bots.invalid` account, which cannot sign in. Bots create auctions only
+  while participants (role `user`) have a heartbeat inside the window, or always in
+  testing mode; per bot spacing, maximum open auctions and items (title/description,
+  write-only data, minimum, minutes, quantity, reset progress). Stop all and a bot's
+  switch stop creation only; ended seller-bot auctions are always finalized. Three
+  failed creations in a row switch a bot off with its error. Buyer bots skip seller-bot
+  auctions unless allowed. Saves are versioned (409 when changed elsewhere). There is no
+  gas, so there is no minimum balance; the balance shown is the account's budget (sales).
 - Batch Auction Studio: atomic JSON batches of up to 50 auctions.
 - Dynamic active list, admin early close, observed list history at a timestamp.
 - Admin-controlled post-submission editing. When enabled, sellers may edit only
