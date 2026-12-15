@@ -271,3 +271,23 @@ test('SSE: the stream evicted by the per-user cap is told it was superseded', as
   }
   assert.match(text, /event: superseded/);
 });
+test('writes are accepted from the configured origin and the allowed extra origins only', async t => {
+  const store = new MarketStore();
+  const server = createMarketServer(store, {
+    origin: 'https://api.example',
+    allowedOrigins: ['https://site.example']
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+  });
+  const login = origin => fetch(`http://127.0.0.1:${server.address().port}/api/market/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ identifier: 'participant-1' })
+  });
+  assert.equal((await login('https://api.example')).status, 200);
+  assert.equal((await login('https://site.example')).status, 200);
+  assert.equal((await login('https://evil.example')).status, 403);
+});
