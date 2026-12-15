@@ -208,6 +208,12 @@ function createMarketServer(store, options = {}) {
           result = await store.createUser({ name: body.name, email: `${randomUUID()}@bots.invalid`, role: 'bot' }, user.id);
           send(200, result); return;
         }
+        if (route === '/admin/seller-bots' && ['GET', 'POST'].includes(req.method)) {
+          send(200, req.method === 'GET' ? store.sellerBotsState(user.id) : store.saveSellerBots(body, user.id)); return;
+        }
+        if (route === '/admin/seller-bots/stop-all' && req.method === 'POST') {
+          send(200, store.stopAllSellerBots(user.id)); return;
+        }
         if (route === '/admin/state' && req.method === 'GET') result = store.adminState(user.id);else if (route === '/admin/list-state' && req.method === 'GET') result = store.listStateAt(Number(url.searchParams.get('at')), user.id);else if (route === '/admin/report' && req.method === 'GET') result = store.report(user.id);else if (route === '/admin/users' && req.method === 'POST') result = await store.createUser(body, user.id);else if (route === '/admin/settings' && req.method === 'POST') result = store.configure(body, user.id);else if (route === '/admin/budgets/reset' && req.method === 'POST') result = store.resetBudgets(body.total, user.id);else if (route === '/admin/batch' && req.method === 'POST') result = store.batch(body.auctions, user.id);else if (route === '/admin/bots/run' && req.method === 'POST') result = store.runBots(true);else if (route === '/admin/bots/start' && req.method === 'POST') {
           store.transaction(() => {
             store.run('UPDATE bots SET running=1,next_at=? WHERE enabled=1 AND user_id IN (SELECT id FROM users WHERE disabled=0)', store.now());
