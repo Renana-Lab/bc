@@ -79,8 +79,17 @@ const toPayload = (draft) => ({
 // Overwrite after a 409 keeps the admin's edits, but never undoes a STOP made elsewhere since the edit began: Stop all
 // (enabled true -> false) or a bot switched off (running true -> false, by another admin or the job pausing it after
 // errors) stays off in the draft. The admin can switch it on again deliberately. Returns { draft, kept: [labels] }.
+// The draft's items already carry the edited title/details: they are copied as they are, never split again from the
+// stored description (that would throw the admin's text edits away). Only an item without them is split.
 export const keepStopsMadeElsewhere = (draft, base, live) => {
-  const next = toDraft(draft);
+  const next = JSON.parse(JSON.stringify(draft));
+  for (const bot of next.bots || []) {
+    bot.items = (bot.items || []).map((item) => {
+      if (typeof item.title === "string") return item;
+      const { title, description } = splitAuctionText(item.description);
+      return { ...item, title, details: description };
+    });
+  }
   const kept = [];
   if (base?.enabled === true && live?.enabled !== true && next.enabled === true) { next.enabled = false; kept.push("Stop all"); }
   const baseBots = new Map((base?.bots || []).map((bot) => [bot.id, bot]));
