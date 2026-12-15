@@ -15,6 +15,7 @@ const {
 const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
+const { installSellerBots } = require('./sellerBots');
 const derive = promisify(scrypt);
 const LIMIT = 1_000_000_000;
 class MarketError extends Error {
@@ -66,7 +67,7 @@ const statusSql = alias => `CASE WHEN ${alias}.deleted_at IS NOT NULL THEN 'dele
 // deleted_before_finalize is written once when the auction is deleted: 1 = before finalize, 0 = already finalized.
 const withDeletionFlag = row => ({ ...row, deleted_before_finalize: row.status === 'deleted' && row.deleted_before_finalize !== null ? Boolean(row.deleted_before_finalize) : null });
 class MarketStore {
-  constructor(filename = ':memory:', clock = Date.now, random = randomInt) {
+  constructor(filename = ':memory:', clock = Date.now, random = randomInt, options = {}) {
     this.now = clock;
     // In-process notifications for the HTTP layer (message push, closing streams).
     this.bus = new EventEmitter();
@@ -123,6 +124,8 @@ class MarketStore {
     this.db.exec(`UPDATE auctions SET deleted_before_finalize=COALESCE((SELECT json_extract(e.detail,'$.was_finalized')=0 FROM events e WHERE e.type='auction-deleted-by-admin' AND json_extract(e.detail,'$.id')=auctions.id ORDER BY e.id DESC LIMIT 1),0) WHERE deleted_at IS NOT NULL AND deleted_before_finalize IS NULL`);
     const legacyMarketName = ['Data', 'Market'].join(' ');
     this.run('UPDATE settings SET name=? WHERE id=1 AND name=?', 'Data Marketplace', legacyMarketName);
+    const sellerBots = options.sellerBots ?? (process.env.MARKET_SELLER_BOTS === undefined ? 3 : Number(process.env.MARKET_SELLER_BOTS));
+    this.initSellerBots(sellerBots);
   }
   one(sql, ...args) {
     return this.db.prepare(sql).get(...args);
@@ -654,7 +657,8 @@ class MarketStore {
     }
     const bots = this.all(`SELECT b.* FROM bots b JOIN users u ON u.id=b.user_id WHERE ${conditions} ORDER BY b.next_at,b.user_id`, ...params);
     if (!bots.length) return null;
-    const active = this.active(),
+    const excludedSellers = this.buyerBotExcludedSellers();
+    const active = this.active().filter(a => !excludedSellers.has(a.seller_id)),
       assigned = new Set(),
       decisions = [];
     // Find the eligible minimum before reservations; never spill into dearer prices.
@@ -720,6 +724,7 @@ class MarketStore {
       this.snapshot('auction-ended');
     });
     if (this.settings().auto_finalize) for (const a of this.all('SELECT id FROM auctions WHERE end_at<=? AND finalized_at IS NULL', this.now())) this.finalize(a.id, 'system');
+    this.runSellerBots();
     this.runBots();
     this.run('DELETE FROM sessions WHERE expires_at<=?', this.now());
     const last = this.one('SELECT created_at FROM activity ORDER BY id DESC LIMIT 1');
@@ -879,6 +884,7 @@ class MarketStore {
     this.db.close();
   }
 }
+installSellerBots(MarketStore, { MarketError, check });
 module.exports = {
   MarketStore,
   MarketError,
